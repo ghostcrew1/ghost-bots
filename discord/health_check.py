@@ -193,7 +193,7 @@ def _traceback_is_transient_timeout(lines, i):
 EXPECTED_CMDS = {
     "avatar", "banner", "coinflip", "level", "rank", "roll", "server",
     "tictactoe", "trivia",  # games.py
-    "userinfo",
+    "userinfo", "edit-message",  # allowed in Squad for Mark + Owner role (Dec 10)
 }
 # --status that only prints state (safe to run)
 SAFE_STATUS = ("code_blue.py", "code_red.py", "test_access.py")
@@ -346,7 +346,7 @@ def run_status(script):
         return False, f"--status failed ({type(e).__name__})"
 
 
-import railway_host as _RH  # bots hosted on Railway (railway_hosting.json): process checks read the Railway heartbeat
+import fadehost_host as _RH  # bots hosted on FadeHost (was railway_host) (railway_hosting.json): process checks read the Railway heartbeat
 
 
 def pgrep(pattern):
