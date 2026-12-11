@@ -242,7 +242,7 @@ def status_dict():
             bots[n]["rss_mb"] = rss_mb(procs[s].pid)
     return {"ts": time.time(), "build_id": build_id(), "paused": os.path.exists(PAUSE), "gate_ok": gate_ok, "bots": bots,
             "mem_mb": mem_mb(), "mem_ws_mb": mem_ws(), "music_on": music_on, "dj_hold_until": dj_hold_until,
-            "code_sha": os.environ.get("FH_CODE_SHA"), "host": "fadehost"}
+            "code_sha": os.environ.get("FH_CODE_SHA"), "jobs_beat": job_beat[0], "host": "fadehost"}
 
 def check_gate():
     try:
@@ -345,6 +345,23 @@ def boot_pull():
     return False
 
 # ---------------------------------------------------------------- main loop
+def jobs_loop():
+    """Periodic panel jobs, one at a time, in their own thread so a slow job never blocks sync/status/restarts/watchdog."""
+    while not stop.is_set():
+        try:
+            if not os.path.exists(PAUSE) and not os.environ.get("FH_NO_JOBS"):
+                if os.path.isfile(f"{D}/music_perms.py") and due("music_perms", 60): run_job("music_perms.py", 30)
+                for s in ("code_red.py", "maintenance.py", "vc_freeze.py", "test_access.py"):
+                    if os.path.isfile(f"{D}/{s}") and not os.path.exists(PAUSE): run_job(s, 120)
+                if os.path.isfile(f"{D}/msg_leaderboard.py"): run_job("msg_leaderboard.py", 100)
+                if os.path.isfile(f"{D}/update_dm_cleanup.py") and due("update_dm_cleanup", 300): run_job("update_dm_cleanup.py", 60)
+            job_beat[0] = time.time()
+        except Exception as e:
+            log("jobs error", type(e).__name__, str(e)[:160])
+        stop.wait(JOB_EVERY)
+
+job_beat = [0.0]
+
 def shutdown(*_):
     stop.set(); stop_bots()
 
@@ -356,6 +373,7 @@ def main():
     open(PAUSE, "a").close()                 # nothing runs until the first pull has succeeded
     if not boot_pull():
         return
+    threading.Thread(target=jobs_loop, daemon=True).start()
     while not stop.is_set():
         try:
             if due("sync", SYNC_EVERY):
@@ -375,11 +393,6 @@ def main():
                     stop_bots(signal.SIGKILL if ws > DJ_KILL_MB else signal.SIGTERM, only=DJ)
                 elif music_on and not running(DJ) and os.path.isfile(f"{D}/{DJ}") and time.time() > dj_hold_until and ws < DJ_START_MB:
                     start(DJ)
-                if not os.environ.get("FH_NO_JOBS") and os.path.isfile(f"{D}/music_perms.py") and due("music_perms", 60): run_job("music_perms.py", 30)
-                for s in (() if os.environ.get("FH_NO_JOBS") else ("code_red.py", "maintenance.py", "vc_freeze.py", "test_access.py")):
-                    if os.path.isfile(f"{D}/{s}"): run_job(s, 120)
-                if not os.environ.get("FH_NO_JOBS") and os.path.isfile(f"{D}/msg_leaderboard.py"): run_job("msg_leaderboard.py", 100)
-                if not os.environ.get("FH_NO_JOBS") and os.path.isfile(f"{D}/update_dm_cleanup.py") and due("update_dm_cleanup", 300): run_job("update_dm_cleanup.py", 60)
             if due("status", 30):
                 try: push_status()
                 except Exception as e: log("status error:", type(e).__name__, str(e)[:120])
