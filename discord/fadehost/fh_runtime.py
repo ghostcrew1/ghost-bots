@@ -17,6 +17,12 @@ BOTS = [b for b in os.environ.get("FH_BOT_SCRIPTS", "gateway.py,mod_gateway.py,a
 JOB_EVERY = float(os.environ.get("FH_LOOP_SECONDS", "5"))
 FLAGS = ("server_muted",)
 procs = {}; started = {}; backoff = {}; next_try = {}
+DJ = "dj/dj_launch.py"                     # DJ grok (music): 4th process, started only when ctl/music_on is in the state repo
+DJ_KILL_MB = float(os.environ.get("FH_DJ_KILL_MB", "230"))    # watchdog: kill ONLY DJ grok above this (256 MB limit)
+DJ_START_MB = float(os.environ.get("FH_DJ_START_MB", "185"))  # don't (re)start DJ grok above this
+music_on = False; dj_hold_until = 0.0
+CODE_REPO = os.environ.get("FH_CODE_REPO", "ghostcrew1/ghost-bots")   # PUBLIC code repo (hot code updates, no redeploy)
+HOT = f"{DATA}/code/current.json"
 stop = threading.Event()
 
 def log(*a):
@@ -111,7 +117,7 @@ def fix_tz():
 
 # ---------------------------------------------------------------- bots
 def name_of(script):
-    return script[:-3]
+    return "dj" if script == DJ else script[:-3]
 
 def pump(p, name):
     path = f"{TMP}/{name}.log"
@@ -125,11 +131,18 @@ def running(script):
     p = procs.get(script)
     return p is not None and p.poll() is None
 
+def _oom_first():
+    try: open("/proc/self/oom_score_adj", "w").write("1000")
+    except Exception: pass
+
 def start(script):
     if time.time() < next_try.get(script, 0):
         return
     env = os.environ.copy(); env["TMPDIR"] = TMP; env["PYTHONUNBUFFERED"] = "1"
-    p = subprocess.Popen([sys.executable, "-u", script], cwd=D, env=env, stdin=subprocess.DEVNULL,
+    if script == DJ:
+        env["MALLOC_ARENA_MAX"] = "2"; env["MUSIC_CACHE_DIR"] = f"{DATA}/music_cache"
+    pre = _oom_first if script == DJ else None          # DJ grok (and its yt-dlp/ffmpeg children) die first on OOM
+    p = subprocess.Popen([sys.executable, "-u", script], cwd=D, env=env, stdin=subprocess.DEVNULL, preexec_fn=pre,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     procs[script] = p; started[script] = time.time()
     threading.Thread(target=pump, args=(p, name_of(script)), daemon=True).start()
@@ -144,8 +157,9 @@ def check_exit(script):
         log(script, "exited code", p.returncode, f"after {up:.0f}s; retry in {backoff[script]}s")
         procs.pop(script, None)
 
-def stop_bots(sig=signal.SIGTERM):
+def stop_bots(sig=signal.SIGTERM, only=None):
     for s, p in list(procs.items()):
+        if only and s != only: continue
         if p.poll() is None:
             try: os.killpg(p.pid, sig)
             except Exception: pass
@@ -187,6 +201,22 @@ SYNC_EVERY = float(os.environ.get("FH_SYNC_SECONDS", "60"))
 REQUIRED = ("panels_removed.json",)        # never start bots without these live "don't recreate" flags
 S = None; gate_ok = False; remote_paused = True; restart_sha = None; last_status = {"sig": None, "t": 0}
 
+def mem_ws():
+    """Working set (what the OOM killer counts): memory.current minus reclaimable inactive file cache."""
+    cur = mem_mb()
+    try:
+        st = dict(l.split() for l in open("/sys/fs/cgroup/memory.stat"))
+        return round(cur - int(st.get("inactive_file", 0)) / 1048576, 1) if cur else cur
+    except Exception:
+        return cur
+
+def rss_mb(pid):
+    try:
+        for l in open(f"/proc/{pid}/status"):
+            if l.startswith("VmRSS:"): return round(int(l.split()[1]) / 1024, 1)
+    except Exception: pass
+    return None
+
 def mem_mb():
     for p in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
         try: return round(int(open(p).read()) / 1048576, 1)
@@ -198,17 +228,21 @@ def ready_flag(name):
         data = open(f"{TMP}/{name}.log", "rb").read()[-200000:].decode("utf-8", "replace").splitlines()
     except FileNotFoundError:
         return False
+    if name == "dj":
+        return any("READY" in l for l in data)
     return any(("gateway ready" in l) if name == "gateway" else ("ready" in l and "error" not in l.lower()) for l in data)
 
 def status_dict():
     bots = {}
-    for s in BOTS:
+    for s in BOTS + [DJ]:
         n = name_of(s); alive = running(s)
         bots[n] = {"running": alive}
         if alive:
             bots[n]["pid"] = procs[s].pid; bots[n]["started"] = started.get(s); bots[n]["ready"] = ready_flag(n)
+            bots[n]["rss_mb"] = rss_mb(procs[s].pid)
     return {"ts": time.time(), "build_id": build_id(), "paused": os.path.exists(PAUSE), "gate_ok": gate_ok, "bots": bots,
-            "mem_mb": mem_mb(), "host": "fadehost"}
+            "mem_mb": mem_mb(), "mem_ws_mb": mem_ws(), "music_on": music_on, "dj_hold_until": dj_hold_until,
+            "code_sha": os.environ.get("FH_CODE_SHA"), "host": "fadehost"}
 
 def check_gate():
     try:
@@ -218,9 +252,15 @@ def check_gate():
 
 def do_sync():
     """One pull+push cycle; applies ctl/paused and ctl/restart from the repo. Raises on network/auth errors."""
-    global gate_ok, remote_paused, restart_sha
+    global gate_ok, remote_paused, restart_sha, music_on
     res = S.sync()
     rt = S.rt
+    music_on = "ctl/music_on" in rt
+    c = rt.get("ctl/code")
+    if c:
+        try: want = S.gh.blob(c); want = (want.decode() if isinstance(want, bytes) else want).strip()
+        except Exception: want = None
+        if want and want != os.environ.get("FH_CODE_SHA") and want not in hot_bad(): apply_code(want)
     gate_ok = check_gate()
     remote_paused = "ctl/paused" in rt
     want_pause = remote_paused or not gate_ok
@@ -236,10 +276,52 @@ def do_sync():
 
 def push_status(force=False):
     st = status_dict()
-    sig = json.dumps({"p": st["paused"], "b": {k: (v.get("running"), v.get("ready")) for k, v in st["bots"].items()}, "id": st["build_id"], "g": gate_ok})
+    sig = json.dumps({"p": st["paused"], "b": {k: (v.get("running"), v.get("ready")) for k, v in st["bots"].items()}, "id": st["build_id"], "g": gate_ok, "m": music_on, "h": dj_hold_until})
     if force or sig != last_status["sig"] or time.time() - last_status["t"] > gh_state.STATUS_EVERY:
         S.put_files({"status.json": json.dumps(st).encode()}, "host: status")
         last_status.update(sig=sig, t=time.time())
+
+def hot_read():
+    try: return json.load(open(HOT))
+    except Exception: return {}
+
+def hot_bad():
+    return hot_read().get("bad", [])
+
+def apply_code(sha):
+    """Hot code update from the PUBLIC code repo (no FadeHost redeploy): download, verify, then re-exec main.py from it.
+    requirements.txt changes still need a redeploy. A hot build that fails to boot 3x is discarded by main.py."""
+    import io, tarfile, urllib.request, py_compile
+    if not all(ch in "0123456789abcdef" for ch in sha) or len(sha) < 7:
+        log("ctl/code: bad sha", sha[:12]); return
+    dst = f"{DATA}/code/{sha}"
+    try:
+        if not os.path.isfile(f"{dst}/main.py"):
+            req = urllib.request.Request(f"https://codeload.github.com/{CODE_REPO}/tar.gz/{sha}", headers={"User-Agent": "fh-runtime"})
+            raw = urllib.request.urlopen(req, timeout=120).read()
+            tmp = dst + ".part"; shutil.rmtree(tmp, ignore_errors=True); os.makedirs(tmp)
+            with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+                for m in t.getmembers():
+                    parts = m.name.split("/", 1)
+                    if len(parts) < 2 or not parts[1] or ".." in parts[1].split("/") or not (m.isfile() or m.isdir()): continue
+                    m.name = parts[1]; t.extract(m, tmp)
+            for f in ("main.py", "fh_runtime.py", "gh_state.py"):
+                py_compile.compile(f"{tmp}/{f}", doraise=True)
+            shutil.rmtree(dst, ignore_errors=True); os.replace(tmp, dst)
+        h = hot_read(); h.update(sha=sha, dir=dst, base=os.environ.get("FH_BASE"), tries=0, ok=False)
+        atomic_write(HOT, json.dumps(h))
+        log("hot code", sha[:8], "ready: restarting runtime")
+        stop_bots(); time.sleep(3); stop_bots(signal.SIGKILL)
+        os.environ.pop("FH_HOT_ACTIVE", None)
+        os.execv(sys.executable, [sys.executable, "-u", f"{dst}/main.py"])
+    except Exception as e:
+        log("hot code failed:", type(e).__name__, str(e)[:160])
+        h = hot_read(); h.setdefault("bad", []).append(sha); atomic_write(HOT, json.dumps(h))
+
+def hot_ok():
+    h = hot_read()
+    if h.get("sha") and h.get("sha") == os.environ.get("FH_CODE_SHA") and not h.get("ok"):
+        h["ok"] = True; atomic_write(HOT, json.dumps(h))
 
 def boot_pull():
     """Block until the state repo has been pulled (never start on empty state). Retries forever with backoff."""
@@ -253,7 +335,8 @@ def boot_pull():
             if not tok: raise RuntimeError("no STATE_GH_TOKEN")
             S = gh_state.Sync("host", D, f"{D}/fh_sync_base.json", gh_state.GH(STATE_REPO, tok), log=log)
             res = do_sync()
-            log(f"boot pull ok: {len(res['pulled'])} files pulled; gate_ok={gate_ok} paused={os.path.exists(PAUSE)}")
+            log(f"boot pull ok: {len(res['pulled'])} files pulled; gate_ok={gate_ok} paused={os.path.exists(PAUSE)} music_on={music_on} code={os.environ.get('FH_CODE_SHA')}")
+            hot_ok()
             return True
         except Exception as e:
             log("boot pull failed:", type(e).__name__, str(e)[:160], f"- retry in {delay}s")
@@ -266,6 +349,7 @@ def shutdown(*_):
     stop.set(); stop_bots()
 
 def main():
+    global dj_hold_until
     fix_tz(); os.makedirs(TMP, exist_ok=True)
     make_shims(); seed()
     signal.signal(signal.SIGTERM, shutdown); signal.signal(signal.SIGINT, shutdown)
@@ -277,12 +361,20 @@ def main():
             if due("sync", SYNC_EVERY):
                 try: do_sync()
                 except Exception as e: log("sync error:", type(e).__name__, str(e)[:160])
-            for s in BOTS: check_exit(s)
+            for s in BOTS + [DJ]: check_exit(s)
             if os.path.exists(PAUSE):
-                if any(running(s) for s in BOTS): stop_bots()
+                if any(running(s) for s in BOTS + [DJ]): stop_bots()
             else:
                 for s in BOTS:
                     if not running(s): start(s)
+                ws = mem_ws() or 0
+                if running(DJ) and (not music_on or ws > DJ_KILL_MB):
+                    if music_on:
+                        dj_hold_until = time.time() + 600; log(f"WATCHDOG: memory {ws} MB > {DJ_KILL_MB}: killing DJ grok only, retry in 10 min")
+                    else: log("ctl/music_on removed: stopping DJ grok")
+                    stop_bots(signal.SIGKILL if ws > DJ_KILL_MB else signal.SIGTERM, only=DJ)
+                elif music_on and not running(DJ) and os.path.isfile(f"{D}/{DJ}") and time.time() > dj_hold_until and ws < DJ_START_MB:
+                    start(DJ)
                 if not os.environ.get("FH_NO_JOBS") and os.path.isfile(f"{D}/music_perms.py") and due("music_perms", 60): run_job("music_perms.py", 30)
                 for s in (() if os.environ.get("FH_NO_JOBS") else ("code_red.py", "maintenance.py", "vc_freeze.py", "test_access.py")):
                     if os.path.isfile(f"{D}/{s}"): run_job(s, 120)
