@@ -25,8 +25,19 @@ CODE_REPO = os.environ.get("FH_CODE_REPO", "ghostcrew1/ghost-bots")   # PUBLIC c
 HOT = f"{DATA}/code/current.json"
 stop = threading.Event()
 
+def console(b):
+    """Console output must never block the supervisor: if FadeHost's console reader stalls, lines are dropped (they are in the log files)."""
+    try:
+        os.set_blocking(1, False); os.write(1, b)
+    except Exception:
+        pass
+
 def log(*a):
-    print(time.strftime("%H:%M:%S"), "[fh]", *a, flush=True)
+    line = (time.strftime("%H:%M:%S") + " [fh] " + " ".join(str(x) for x in a) + "\n").encode("utf-8", "replace")
+    try:
+        with open(f"{TMP}/fh.log", "ab") as f: f.write(line)
+    except Exception: pass
+    console(line)
 
 def synced(n):  # same rule as the Railway state server
     if not n or "/" in n or n.startswith(".") or n.startswith(("railway_", "fh_")):
@@ -124,8 +135,7 @@ def pump(p, name):
     with open(path, "ab", buffering=0) as lf:
         for line in iter(p.stdout.readline, b""):
             lf.write(line)
-            try: sys.stdout.buffer.write(f"[{name}] ".encode() + line); sys.stdout.buffer.flush()
-            except Exception: pass
+            console(f"[{name}] ".encode() + line)
 
 def running(script):
     p = procs.get(script)
