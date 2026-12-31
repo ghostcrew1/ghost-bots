@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send Owner DMs and channel alerts through Update Grok (the system bot)."""
+"""Owner DMs go through Ghost Alerts (ghost_alerts.py); channel alerts go through Update Grok (the system bot)."""
 import sys as _s; _s.path.insert(0, '/data/discord'); import quiet  # server-wide mute switch
 
 import bot_env; bot_env.inherit_discord_tokens()
@@ -39,7 +39,17 @@ def req(method, path, body=None, *, owner_dm=False, timeout=20):
 
 
 def dm(text, embeds=None):
-    """DM the Owner. Exempt from the server mute switch."""
+    """DM the Owner. Since Dec 14, 2026 owner notification DMs go out from Ghost Alerts (ghost_alerts.notify_mark),
+    not Update Grok. If Ghost Alerts fails it is logged only; never falls back to another bot."""
+    import ghost_alerts
+    m = ghost_alerts.notify_mark(text, embeds=embeds)
+    if not m:
+        raise RuntimeError("Ghost Alerts DM to the Owner failed (see ghost_alerts.log)")
+    return m
+
+
+def _dm_update_grok_legacy(text, embeds=None):
+    """Old path (Update Grok). Kept for reference only; no longer used for Owner DMs."""
     ch = req("POST", "/users/@me/channels", {"recipient_id": OWNER}, owner_dm=True)
     body = {"content": text, "allowed_mentions": {"parse": []}}
     if embeds:

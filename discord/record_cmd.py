@@ -89,6 +89,15 @@ def profile(uid, member=None, user=None):
     }
 
 
+def _birthday_line(uid):
+    """🎂 staff view: full date + current age (computed from the date, so it goes up every year)."""
+    try:
+        import birthdays
+        return birthdays.staff_line(uid)
+    except Exception:
+        return "🎂 Birthday: unavailable"
+
+
 def record_message(uid, name=None, note=None, member=None, user=None):
     uid = str(uid)
     s = M.summary(uid); c = s["counts"]; w = s["watch"]
@@ -108,6 +117,7 @@ def record_message(uid, name=None, note=None, member=None, user=None):
         f"{p['who']}\n"
         f"ID `{uid}`\n"
         f"{join_line}\n"
+        f"{_birthday_line(uid)}\n"
         f"**Roles:** {role_line}\n"
         f"Account created <t:{int(M.snow_ts(uid))}:D>\n"
         f"Joins **{c['join']}** • Leaves **{c['leave']}**" + (" • 🔁 has rejoined" if s["rejoiner"] else "")

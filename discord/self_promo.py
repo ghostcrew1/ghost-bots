@@ -813,6 +813,11 @@ def ensure_channel(req=None):
         st["channel_id"] = str(existing["id"])
         st["name"] = CHANNEL_NAME
         save_state(st)
+        try:
+            import verify_lock
+            verify_lock.reapply_after_setup("self_promo.ensure_channel")   # keep verify lockdown / maintenance hiding after rewriting overwrites
+        except Exception as e:
+            print("verify lockdown reapply failed:", type(e).__name__, flush=True)
         return existing
 
     # Place it after #💡│suggestions and before #🤖│my-assistant when possible.

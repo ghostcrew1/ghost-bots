@@ -110,6 +110,12 @@ def session():
                 except Exception: pass
             if p["op"] in (7, 9): break
             if p.get("t") == "READY": print(time.strftime("%H:%M:%S"), "apply gateway ready", flush=True)
+            if p.get("t") in ("READY", "GUILD_CREATE"):
+                try:
+                    import guild_guard  # 👻 auto-leave servers that aren't Ghost Squad / Ghost HQ / test server
+                    guild_guard.on_gateway_event(p.get("t"), p.get("d"), TOKEN, "Apply grok")
+                except Exception:
+                    pass
             if p.get("t") == "INTERACTION_CREATE":
                 threading.Thread(target=handle_safe, args=(p["d"],), daemon=True).start()
             elif p.get("t") == "GUILD_CREATE":

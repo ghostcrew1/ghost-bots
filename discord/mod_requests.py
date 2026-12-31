@@ -85,9 +85,9 @@ def main():
             rec["duration_label"]=parsed["duration_label"]
         st["pending"][card["id"]]=rec
         try:
-            dm=req("POST","/users/@me/channels",{"recipient_id":MARK})
             extra=f" for {parsed['duration_label']}" if act=="timeout" else ""
-            req("POST",f"/channels/{dm['id']}/messages",{"content":f"⚖️ New {act} request{extra} for <@{target}> in Ghost Squad 👻: https://discord.com/channels/{G}/{C}/{card['id']} (react ✅ or ❌ there)"})
+            import ghost_alerts  # Owner notification DMs come from Ghost Alerts (Dec 14, 2026)
+            ghost_alerts.notify_mark(f"⚖️ New {act} request{extra} for <@{target}> in Ghost Squad 👻: https://discord.com/channels/{G}/{C}/{card['id']} (react ✅ or ❌ there)")
         except Exception: pass
         try:
             import admin_log

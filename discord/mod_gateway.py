@@ -178,6 +178,12 @@ def session():
             if p.get("t") == "READY":
                 got_ready = True
                 print("mod gateway ready", "content_intent=" + ("on" if _use_content_intent else "off"), flush=True)
+            if p.get("t") in ("READY", "GUILD_CREATE"):
+                try:
+                    import guild_guard  # 👻 auto-leave servers that aren't Ghost Squad / Ghost HQ / test server
+                    guild_guard.on_gateway_event(p.get("t"), p.get("d"), MOD_TOKEN, "Grok Enforcer")
+                except Exception:
+                    pass
             if p.get("t") == "INTERACTION_CREATE":
                 threading.Thread(target=handle_safe, args=(p["d"],), daemon=True).start()
             elif p.get("t") == "AUTO_MODERATION_ACTION_EXECUTION":

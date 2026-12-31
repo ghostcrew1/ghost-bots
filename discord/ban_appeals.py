@@ -1609,6 +1609,11 @@ def ensure_hold_setup():
     with _LOCK:
         st = load(); st["appeal_panel_message_id"] = mid; save(st)
     changed = ensure_lockdown()
+    try:
+        import verify_lock
+        verify_lock.reapply_after_setup("ban_appeals.ensure_hold_setup")   # keep verify lockdown / maintenance hiding after rewriting overwrites
+    except Exception as e:
+        print("verify lockdown reapply failed:", type(e).__name__, flush=True)
     return {"restricted_role_id": rid, "appeal_channel_id": cid, "panel_message_id": mid, "created_role": created_role,
             "created_channel": created_ch, "panel_posted": posted, "lockdown_changed": changed}
 

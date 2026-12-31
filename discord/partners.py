@@ -1,17 +1,18 @@
 """🤝 Server partnerships.
 
-Squad side : #🤝│partners (read-only) keeps the pinned "Partner Requirements" embed + 🤝 Request Partnership button.
+Squad side : #📋│become-a-partner (read-only; members just read it and tap the button) keeps the pinned "Become a Ghost Squad Partner" embed + 🤝 Become a Partner button.
              Approved / manual partner ads are posted in #📢│partner-ads (read-only, right under #partners). Never delete or move that channel.
-HQ side    : #🤝│partner-requests (Owner + Admins only) with our copy-paste ad pinned and one card per request.
+HQ side    : #🤝│partner-requests (Owner + Admins only) with our copy-paste ad pinned and one card per request (Accept / Deny work for the Owner only).
 
-Flow (interactions.py routes every component / modal here, next to tickets):
-  type 3  partner:open               -> modal (type 9, answered IMMEDIATELY)
-  type 5  partner:submit             -> invite is resolved through the Discord API (must resolve, must be permanent, must not be
-                                        NSFW / one of our own servers / already partnered, member count >= MIN_MEMBERS) ->
-                                        request card with ✅ Approve / ❌ Deny in HQ; ephemeral thanks
-  type 3  partner:approve:<id>       -> card turns green; partner-ad embed posted in Squad #📢│partner-ads; requester DM'd OUR ad; logged
-  type 3  partner:deny:<id>          -> card turns red; requester DM'd a polite no; logged
-Only the requester's own DM is ever contacted, and only after a human approves/denies. Nobody outside is contacted by the bot on its own.
+Flow (interactions.py routes every component / modal here; the application pop-up lives in partner_apply.py):
+  type 3  partner:open               -> blacklisted people refused; otherwise the required-field pop-up (type 9 modal, answered IMMEDIATELY)
+  type 5  partner:submit             -> every field validated; invite resolved through the Discord API (must resolve to a server, must be
+                                        permanent, not NSFW / one of ours / already partnered, member count >= MIN_MEMBERS) ->
+                                        the FULL request is posted in Ghost HQ #🤝│partner-requests with ✅ Accept / ❌ Deny (Owner only) + their invite link
+  type 3  partner:approve:<id>       -> (Owner's DM) card turns green; partner-ad embed posted in Squad #📢│partner-ads; requester DM'd OUR ad
+  type 3  partner:deny:<id>          -> (Owner's DM) card turns red; requester DM'd a polite no
+Requests and their outcome logs go to Ghost HQ #🤝│partner-requests (never to a DM); only the Owner can Accept or Deny.
+Only the requester's own DM is contacted, and only after the Owner decides.
 State: partners.json (override STATE_FILE for tests). No tokens/secrets are stored, logged or printed.
 Staff-facing text calls Mark "the Owner". HQ /partner-ad posts a manual ad to #📢│partner-ads.
 """
@@ -54,18 +55,20 @@ GHOST_ROLE = "1572406494962516070"         # 👻 Ghost
 RESTRICTED_ROLE = "1577911812685299922"    # ⏳ Restricted
 VIEW_ROLE = "1572705372140212324"          # 🧪 Admin View
 GROK_ROLE = "1572387840774381639"
-PUBLIC_TOPIC = "Want to partner with Ghost Squad? Read the requirements and tap the button. Approved partners are featured in #📢│partner-ads."
+PUBLIC_TOPIC = "Want to partner with Ghost Squad? Read the requirements and tap Become a Partner. Approved partners are featured in #📢│partner-ads."
 ADS_TOPIC = "Ads from our partner servers 🤝"
 OUR_AD_TOPIC = "Copy-paste our Ghost Squad ad into your partner channel."
 SISTER_TOPIC = "Our closest partner communities. The Owner posts here."
-HQ_TOPIC = "Partnership requests for Ghost Squad 👻. The Owner or an Admin approves or denies. Our copy-paste ad is pinned."
+HQ_TOPIC = "Partnership requests for Ghost Squad 👻. Only the Owner can Accept or Deny. Our copy-paste ad is pinned."
 
 OPEN_ID = "partner:open"
 SUBMIT_ID = "partner:submit"
 AD_SUBMIT_ID = "partner:adsubmit"          # /partner-ad modal
 APPROVE_PREFIX = "partner:approve:"
 DENY_PREFIX = "partner:deny:"
-REQ_TITLE = "🤝 Partner Requirements"
+DENYREASON_PREFIX = "partner:denyreason:"
+REQ_TITLE = "🤝 Become a Ghost Squad Partner"
+OLD_REQ_TITLES = ("🤝 Partner Requirements",)
 AD_MARKER = "Ghost Squad ad (copy & paste)"
 AD_TEXT_MAX = 2000
 
@@ -244,34 +247,36 @@ def check_info(info, st=None, *, skip_duplicate=False):
 
 # ---------------------------------------------------------------- payload builders
 def requirements_embed():
+    ads, ours = ads_channel_id(), (load().get("our_ad_channel_id") or "")
+    our = f"<#{ours}>" if ours else "#👻│our-ad"
     return {
         "title": REQ_TITLE,
-        "description": ("Want your server featured in #📢│partner-ads? We love teaming up with friendly communities! 🤝\n"
-                        "Read the rules, then tap **Request Partnership** below."),
+        "description": ("Ghost Squad 👻 is the community for the Owner's YouTube channel **Youtube_ghost8**: Fortnite, Minecraft, GTA 6 and more. "
+                        "Got a friendly server that fits the vibe? Let's team up! 🎮"),
         "color": COLOR_INFO,
         "fields": [
-            {"name": "✅ What we need", "inline": False, "value": (
-                "🎮 **Gaming or creator focused**: gaming, YouTube, streaming, clips…\n"
-                "🟢 **100% SFW**: no NSFW channels, content or themes\n"
-                "📜 **Follows Discord's [Terms](https://discord.com/terms) & [Guidelines](https://discord.com/guidelines)**\n"
-                f"👥 **At least {MIN_MEMBERS} members**, real and active (no bought or botted members)\n"
-                "♾️ **A permanent invite** (never expires, no max uses)\n"
-                "📣 **You post our ad** in your own partner channel and keep it up while we're partners")},
-            {"name": "🚫 What gets a request denied", "inline": False, "value": (
-                "Hate, harassment, scams, raiding or dead servers. We may end a partnership if the rules stop being followed.")},
-            {"name": "🔄 How it works", "inline": False, "value": (
-                "1️⃣ Tap the button and fill in the form\n"
-                "2️⃣ We check your invite and the Owner reviews it\n"
-                "3️⃣ You get a **DM** with the answer (keep your DMs open!)\n"
-                "4️⃣ If approved, you're featured in #📢│partner-ads and you get our ad to post (also in #👻│our-ad)")},
+            {"name": "📜 The rules", "inline": False, "value": (
+                f"1. **Active servers only.** Real, living communities with at least {MIN_MEMBERS} members. No abandoned, archived, botted or scam servers.\n"
+                "2. **Discord rules apply.** Your server follows Discord's [Terms of Service](https://discord.com/terms) and [Guidelines](https://discord.com/guidelines).\n"
+                f"3. **Keep our ad up.** Post the Ghost Squad ad (copy it from {our}) and leave it up for as long as we're partners.\n"
+                "4. **No NSFW.** Nothing explicit or extreme: no NSFW channels, content or themes.\n"
+                "5. **Real Discord invite.** Give us a permanent Discord server invite. Anything else, or a dead invite, is turned away.")},
+            {"name": "📢 Where your ad goes", "inline": False, "value": (
+                f"Once the Owner accepts, your server ad is posted in <#{ads}> and you get the **Partners** role in Ghost Squad.")},
+            {"name": "🚫 Take our ad down and you're blacklisted", "inline": False, "value": (
+                "Delete the Ghost Squad ad and you lose the Partners role, your ad comes down and future requests are refused.")},
+            {"name": "🚀 How to apply", "inline": False, "value": (
+                "1️⃣ Tap **Become a Partner** below.\n"
+                "2️⃣ Fill in the form: server name, Discord invite link, member count and your ad text. **Every box is required.**\n"
+                "3️⃣ The Owner reviews your request himself and you get a **DM** with the answer. Keep your DMs open!")},
         ],
-        "footer": {"text": "Ghost Squad 👻 • Partnerships"},
+        "footer": {"text": "Requirements may change • Ghost Squad 👻 • Partnerships"},
     }
 
 
 def requirements_components():
     return [{"type": 1, "components": [
-        {"type": 2, "style": 1, "label": "Request Partnership", "emoji": {"name": "🤝"}, "custom_id": OPEN_ID}]}]
+        {"type": 2, "style": 1, "label": "Become a Partner", "emoji": {"name": "🤝"}, "custom_id": OPEN_ID}]}]
 
 
 def requirements_payload():
@@ -302,29 +307,35 @@ def _checks_text(r):
 
 
 def request_embed(r):
+    """The card the Owner gets by Grok DM. Everything he needs to check for scams: applicant, every answer, the clickable invite
+    and what Discord itself says about that server."""
     status = r.get("status")
     if status == "approved":
-        st_txt = f"🟢 Approved by <@{r.get('decided_by')}>" + (f" • <t:{int(r['decided_at'])}:R>" if r.get("decided_at") else "")
+        st_txt = "🟢 Accepted" + (f" • <t:{int(r['decided_at'])}:R>" if r.get("decided_at") else "")
         color = COLOR_OK
     elif status == "denied":
-        st_txt = f"🔴 Denied by <@{r.get('decided_by')}>" + (f" • <t:{int(r['decided_at'])}:R>" if r.get("decided_at") else "")
+        st_txt = "🔴 Denied" + (f" • <t:{int(r['decided_at'])}:R>" if r.get("decided_at") else "")
         color = COLOR_NO
     else:
-        st_txt, color = "🟡 Waiting for the Owner or an Admin", COLOR_OPEN
+        st_txt, color = "🟡 Waiting for you", COLOR_OPEN
     mem = r.get("members")
     srv = f"**{_defang(r.get('resolved_name'))}**\n👥 ~{mem if mem is not None else '?'} members" + (f" • 🟢 ~{r['online']} online" if r.get("online") else "")
+    srv += f"\n🆔 `{r.get('guild_id')}`"
     if r.get("badges"):
         srv += "\n🏅 " + ", ".join(r["badges"])
-    emb = {"title": _trim(f"🤝 Partnership Request #{r['id']} — {_defang(r.get('resolved_name'))}", 256), "color": color,
+    link = f"https://discord.gg/{r.get('code')}"
+    tag = "🧪 TEST • " if r.get("test") else ""
+    emb = {"title": _trim(f"{tag}🤝 Partnership Request #{r['id']} — {_defang(r.get('resolved_name'))}", 256), "color": color,
            "fields": [
-               {"name": "Requester", "value": f"<@{r['user_id']}>\n`{_defang(r.get('username'))}` • ID `{r['user_id']}`", "inline": True},
+               {"name": "Applicant", "value": f"<@{r['user_id']}>\n`{_defang(r.get('username'))}` • ID `{r['user_id']}`", "inline": True},
                {"name": "Status", "value": st_txt, "inline": True},
-               {"name": "Server (resolved from the invite)", "value": _trim(srv, 1024), "inline": False},
-               {"name": "They typed", "value": _trim(f"Name: {_defang(r.get('claimed_name'))} • Members: {r.get('claimed_members') or '?'}", 1024), "inline": False},
-               {"name": "Invite", "value": f"https://discord.gg/{r.get('code')}", "inline": False},
-               {"name": "Description", "value": _trim(_defang(r.get("description")), 1024) or "—", "inline": False},
+               {"name": "Server (resolved by Discord from the invite)", "value": _trim(srv, 1024), "inline": False},
+               {"name": "They typed", "value": _trim(f"Server name: {_defang(r.get('claimed_name'))}\nMember count: {r.get('claimed_members') or '?'}", 1024), "inline": False},
+               {"name": "Invite link (check the server before you accept)", "value": f"[{link}]({link})", "inline": False},
+               {"name": "Server ad text", "value": _trim(_defang(r.get("description")), 1024) or "—", "inline": False},
                {"name": "Checks", "value": _checks_text(r), "inline": False}],
-           "footer": {"text": "Submitted in Ghost Squad 👻 • the Owner or an Admin decides"}, "timestamp": r.get("created_at")}
+           "footer": {"text": "Ghost HQ • only the Owner can Accept or Deny" + (" • TEST: Accept/Deny do nothing live" if r.get("test") else "")},
+           "timestamp": r.get("created_at")}
     if r.get("icon_url"):
         emb["thumbnail"] = {"url": r["icon_url"]}
     return emb
@@ -333,8 +344,9 @@ def request_embed(r):
 def request_components(r):
     done = r.get("status") in ("approved", "denied")
     return [{"type": 1, "components": [
-        {"type": 2, "style": 3, "label": "Approve", "emoji": {"name": "✅"}, "custom_id": f"{APPROVE_PREFIX}{r['id']}", "disabled": done},
-        {"type": 2, "style": 4, "label": "Deny", "emoji": {"name": "❌"}, "custom_id": f"{DENY_PREFIX}{r['id']}", "disabled": done}]}]
+        {"type": 2, "style": 3, "label": "Accept", "emoji": {"name": "✅"}, "custom_id": f"{APPROVE_PREFIX}{r['id']}", "disabled": done},
+        {"type": 2, "style": 4, "label": "Deny", "emoji": {"name": "❌"}, "custom_id": f"{DENY_PREFIX}{r['id']}", "disabled": done},
+        {"type": 2, "style": 5, "label": "Open their server", "emoji": {"name": "🔗"}, "url": f"https://discord.gg/{r.get('code')}"}]}]
 
 
 def request_payload(r):
@@ -366,7 +378,7 @@ def dm_approved_embed(r):
             "description": (f"Great news: **{_defang(r.get('resolved_name'))}** is now an official Ghost Squad 👻 partner and is featured in our "
                             "partners channel! 🎉\n\nPlease post our ad in your server's partner channel (copy & paste):"),
             "fields": [{"name": "Ghost Squad ad", "value": "```\n" + _trim(read_ad().replace("```", "'''"), 950) + "\n```", "inline": False}],
-            "footer": {"text": "Ghost Squad 👻 staff team • Thanks for partnering with us!"}}
+            "footer": {"text": "Ghost Squad 👻 • the Owner • Thanks for partnering with us!"}}
 
 
 def dm_denied_embed(r):
@@ -374,7 +386,7 @@ def dm_denied_embed(r):
             "description": (f"Thanks so much for asking to partner with Ghost Squad 👻 on behalf of **{_defang(r.get('resolved_name'))}**. "
                             "We can't partner right now, but it's nothing personal! You're welcome to ask again later. "
                             "Good luck with your server! 💜"),
-            "footer": {"text": "Ghost Squad 👻 staff team"}}
+            "footer": {"text": "Ghost Squad 👻 • the Owner"}}
 
 
 def dm_user(user_id, embed):
@@ -390,8 +402,8 @@ def dm_user(user_id, embed):
 
 # ---------------------------------------------------------------- permission gates
 def approver_ok(inter, uid):
-    """Owner / 👑 Owner / Admin role, in Ghost HQ only."""
-    return _staff_ok(inter, uid)
+    """Only the Owner (Mark) can Accept or Deny, from his Grok DM. No staff, no admins, no other bots."""
+    return str(uid) == str(dapi.OWNER)
 
 
 # ---------------------------------------------------------------- handlers
@@ -399,30 +411,37 @@ def handle_component(inter, reply, uid=None):
     """Route partner buttons / modal submits. Returns True when the interaction was ours."""
     t = inter.get("type")
     cid = (inter.get("data") or {}).get("custom_id") or ""
-    if t not in (3, 5) or not (cid in (OPEN_ID, SUBMIT_ID, AD_SUBMIT_ID) or cid.startswith((APPROVE_PREFIX, DENY_PREFIX))):
+    if t not in (3, 5) or not (cid in (OPEN_ID, SUBMIT_ID, AD_SUBMIT_ID) or cid.startswith((APPROVE_PREFIX, DENY_PREFIX, DENYREASON_PREFIX))):
         return False
     if uid is None:
         uid, _ = dapi.clicker(inter)
     uid = str(uid)
+    import partner_apply as A
     if cid == OPEN_ID and t == 3:
-        left = _cooldown_left(uid)
-        if left > 0:
-            reply(inter, _eph(f"⏳ Please wait {left}s before sending another request."))
-        else:
-            reply(inter, open_modal(), typ=9)   # immediate: a modal can never follow a defer
+        A.open_form(inter, reply, uid)
     elif cid == SUBMIT_ID and t == 5:
-        _submit(inter, reply, uid)
+        A.submit_form(inter, reply, uid)
     elif cid == AD_SUBMIT_ID and t == 5:
         if not _staff_ok(inter, uid):
             reply(inter, _eph("Only the Owner or an Admin can do that."))
             return True
         _submit_manual(inter, reply, uid)
-    elif cid.startswith((APPROVE_PREFIX, DENY_PREFIX)) and t == 3:
+    elif cid.startswith((APPROVE_PREFIX, DENY_PREFIX, DENYREASON_PREFIX)) and t in (3, 5):
         if not approver_ok(inter, uid):
-            reply(inter, _eph("Only the Owner or an Admin can do that."))
+            reply(inter, _eph("Only the Owner can do that."))
             return True
         rid = cid.split(":", 2)[2]
-        _decide(inter, reply, uid, rid, approve=cid.startswith(APPROVE_PREFIX))
+        if cid.startswith(APPROVE_PREFIX):
+            _decide(inter, reply, uid, rid, approve=True)
+        elif cid.startswith(DENY_PREFIX):
+            rec = get_request(rid)
+            if rec is None or rec.get("status") != "pending":
+                reply(inter, _eph(f"Request #{rid} was already {rec.get('status')}." if rec else "Couldn't find that request."))
+            else:
+                reply(inter, deny_modal(rid), typ=9)      # optional reason, answered IMMEDIATELY
+        else:
+            reply(inter, {"flags": 64}, typ=5)
+            _bg(_deny_with_reason, inter, uid, rid, _modal_values(inter).get("reason"))
     return True
 
 
@@ -439,12 +458,6 @@ def _bg(fn, *a):
     threading.Thread(target=fn, args=a, daemon=True).start()
 
 
-def _submit(inter, reply, uid):
-    """Defer (ephemeral), then validate the invite and post the card. A deferred reply can't be a modal, so this is submit-only."""
-    reply(inter, {"flags": 64}, typ=5)
-    _bg(_process_submit, inter, uid)
-
-
 def _finish(inter, text):
     try:
         dapi.edit_original(inter, {"content": text, "allowed_mentions": {"parse": []}})
@@ -452,78 +465,20 @@ def _finish(inter, text):
         print(time.strftime("%H:%M:%S"), "partner follow-up failed", type(e).__name__, flush=True)
 
 
-def _process_submit(inter, uid):
-    out = _finish_fn(inter)
-    vals = _modal_values(inter)
-    name = _clean_line(vals.get("name"), NAME_MAX)
-    link = _clean_line(vals.get("invite"), LINK_MAX)
-    desc = _clean_block(vals.get("desc"), DESC_MAX)
-    claimed = parse_members(vals.get("members"))
-    if not name or not desc:
-        return out("Please fill in every box and try again.")
-    if claimed is None:
-        return out("Please type your member count as a number (for example `150`) and try again.")
-    code = parse_invite_code(link)
-    if not code:
-        return out("I couldn't find a Discord invite in that box. Paste a permanent invite like `https://discord.gg/yourcode`.")
-    user = ((inter.get("member") or {}).get("user")) or inter.get("user") or {}
-    username = user.get("username") or str(uid)
-    now = time.time()
-    with _LOCK:
-        st = load()
-        last = (st.get("cooldowns") or {}).get(uid)
-        if last and now - float(last) < COOLDOWN_SECONDS:
-            return out(f"⏳ Please wait {int(COOLDOWN_SECONDS - (now - float(last)) + 0.999)}s before sending another request.")
-        pend = [r for r in (st.get("requests") or {}).values() if r.get("status") == "pending"]
-        if any(r.get("user_id") == uid for r in pend):
-            return out("You already have a request waiting for review. Please wait for the reply (we'll DM you).")
-        if len(pend) >= MAX_PENDING:
-            return out("We have a lot of requests waiting right now. Please try again later.")
-    info, err = resolve_invite(code)
-    if err == "unreachable":
-        return out("⚠️ I couldn't check that invite right now. Please try again in a minute.")
-    if info is None:
-        return out("That invite doesn't work. Please check it's a real, **permanent** Discord invite and try again.")
-    why = check_info(info)
-    if why:
-        return out(why)
-    hq = hq_channel_id()
-    if not hq:
-        return out("⚠️ Partnerships aren't set up yet. Please try again later.")
-    with _LOCK:
-        st = load()
-        st["counter"] = int(st.get("counter") or 0) + 1
-        rid = rid_fmt(st["counter"])
-        rec = {"id": rid, "user_id": uid, "username": username, "claimed_name": name, "claimed_members": claimed,
-               "description": desc, "code": info["code"], "guild_id": info["id"], "resolved_name": info["name"],
-               "members": info["members"], "online": info["online"], "badges": info["badges"], "permanent": info["permanent"],
-               "nsfw": info["nsfw"], "icon_url": icon_url(info),
-               "created_at": datetime.fromtimestamp(now, timezone.utc).isoformat(), "status": "pending", "hq_message_id": None}
-        st["requests"][rid] = rec
-        st["cooldowns"][uid] = now
-        save(st)
-    try:
-        msg = api("POST", f"/channels/{hq}/messages", request_payload(rec))
-    except Exception as e:
-        print(time.strftime("%H:%M:%S"), "partner HQ post failed", type(e).__name__, flush=True)
-        with _LOCK:   # roll back so a failed send doesn't burn a number or the member's cooldown
-            st = load()
-            st["requests"].pop(rid, None)
-            if int(st.get("counter") or 0) == int(rid): st["counter"] = int(rid) - 1
-            st["cooldowns"].pop(uid, None)
-            save(st)
-        return out("⚠️ Sorry, your request couldn't be sent right now. Please try again in a minute.")
-    with _LOCK:
-        st = load()
-        if rid in st["requests"]:
-            st["requests"][rid]["hq_message_id"] = str(msg["id"])
-            save(st)
-    out(f"✅ Thanks! Your request (#{rid}) for **{_defang(info['name'])}** was sent to the Owner for review. "
-        "You'll get a DM with the answer, so keep your DMs open. 🤝")
-
-
 def _finish_fn(inter):
     return lambda text: _finish(inter, text)
+
+
+# ---------------------------------------------------------------- Ghost HQ #🤝│partner-requests (every partnership message goes here)
+def post_to_hq(payload):
+    """Post to Ghost HQ #🤝│partner-requests (the Owner decides there; Accept/Deny only work for him). Returns the message dict."""
+    hq = hq_channel_id()
+    if not hq:
+        raise RuntimeError("no HQ partner-requests channel")
+    return api("POST", f"/channels/{hq}/messages", payload)
+
+
+dm_owner = post_to_hq      # old name kept for callers/tests: it no longer DMs anyone
 
 
 def _decide(inter, reply, uid, rid, approve):
@@ -537,22 +492,71 @@ def _decide(inter, reply, uid, rid, approve):
         rec.update(status="approved" if approve else "denied", decided_by=uid, decided_at=int(time.time()))
         save(st)
         r = dict(rec)
-    reply(inter, request_payload(r), typ=7)     # update the clicked HQ card in place
+    if not approve and not r.get("test"):       # (the Deny button now opens the reason pop-up; this path is a safety net)
+        record_denial(r, None)
+    reply(inter, request_payload(r), typ=7)     # update the clicked DM card in place
+    if r.get("test"):                            # TEST requests never post an ad, give a role or DM the applicant
+        _log(r, f"🧪 TEST request #{r['id']} {'accepted' if approve else 'denied'}. Nothing was posted, no role was given and nobody was contacted.")
+        return
     _bg(_after_approve if approve else _after_deny, r)
 
 
+def deny_modal(rid):
+    return {"custom_id": f"{DENYREASON_PREFIX}{rid}", "title": f"Deny request #{rid}", "components": [{"type": 1, "components": [
+        {"type": 4, "custom_id": "reason", "label": "Reason (optional, saved to their record)", "style": 2, "required": False,
+         "max_length": 300, "placeholder": "Leave empty to deny without a reason"}]}]}
+
+
+def record_denial(r, reason):
+    """Put the declined partnership into the applicant's member record (shows on HQ /record). True when saved."""
+    try:
+        import member_records as M
+        txt = (f"🤝 Partnership DECLINED by the Owner. Server: {r.get('resolved_name') or r.get('claimed_name') or '?'} "
+               f"(discord.gg/{r.get('code')}, ~{r.get('members') if r.get('members') is not None else '?'} members). "
+               f"Reason: {reason or 'none given'}")
+        M.add(r["user_id"], "note", reason=txt[:500], by=dapi.OWNER, guild=G, source="partner-declined", name=r.get("username"))
+        return True
+    except Exception as e:
+        print(time.strftime("%H:%M:%S"), "partner decline record failed", type(e).__name__, flush=True)
+        return False
+
+
+def _deny_with_reason(inter, uid, rid, reason):
+    """Deny pop-up submitted: mark denied, refresh the DM card, log to the member record, DM the applicant a polite no."""
+    reason = _clean_block(reason, 300)
+    with _LOCK:
+        st = load()
+        rec = st["requests"].get(rid)
+        if rec is None:
+            return _finish(inter, "Couldn't find that request.")
+        if rec.get("status") != "pending":
+            return _finish(inter, f"Request #{rid} was already {rec.get('status')}.")
+        rec.update(status="denied", decided_by=uid, decided_at=int(time.time()), deny_reason=reason or None)
+        save(st)
+        r = dict(rec)
+    try:
+        if r.get("hq_message_id") and hq_channel_id():
+            api("PATCH", f"/channels/{hq_channel_id()}/messages/{r['hq_message_id']}", request_payload(r))
+    except Exception as e:
+        print(time.strftime("%H:%M:%S"), "partner card refresh failed", type(e).__name__, flush=True)
+    if r.get("test"):
+        saved = False
+        _log(r, f"🧪 TEST request #{r['id']} denied. Nothing was recorded, posted or sent.")
+    else:
+        saved = record_denial(r, reason)
+        _after_deny(r)
+    _finish(inter, f"❌ Denied request #{rid}." + (" Saved to their member record." if saved else (" (Test: not recorded.)" if r.get("test") else " ⚠️ Couldn't save it to their member record.")))
+
+
 def _log(r, text):
-    hq = hq_channel_id()
-    if not hq:
-        return
+    """Outcome notes go to Ghost HQ #🤝│partner-requests (threaded under the request card when there is one)."""
     body = {"content": _trim(text, 1900), "allowed_mentions": {"parse": []}}
     if r.get("hq_message_id"):
         body["message_reference"] = {"message_id": r["hq_message_id"], "fail_if_not_exists": False}
     try:
-        api("POST", f"/channels/{hq}/messages", body)
+        post_to_hq(body)
     except Exception as e:
         print(time.strftime("%H:%M:%S"), "partner log failed", type(e).__name__, flush=True)
-
 
 
 # ---------------------------------------------------------------- 🤝 Partners role (Ghost Squad)
@@ -610,6 +614,14 @@ def on_member_add(d):
         pend = (load().get("pending_roles") or {})
     if uid not in pend:
         return None
+    try:                                   # 🚫 a blacklisted rejoiner never gets the Partners role
+        import partner_blacklist as _pbl
+        if _pbl.is_blacklisted(uid):
+            with _LOCK:
+                st = load(); (st.get("pending_roles") or {}).pop(uid, None); save(st)
+            return "blacklisted"
+    except Exception as e:
+        print(time.strftime("%H:%M:%S"), "partner blacklist join check failed", type(e).__name__, flush=True)
     res = give_partner_role(uid, "Partnership approved (joined Ghost Squad)")
     if res == "given":
         with _LOCK:
@@ -645,7 +657,7 @@ def _after_approve(r):
         save(st)
     _log(r, f"✅ **Partner approved** — request #{r['id']} **{_defang(r.get('resolved_name'))}** by <@{r.get('decided_by')}>\n"
             + (f"📣 Partner ad posted in <#{pub}>" if posted else "⚠️ Partner ad could NOT be posted. Post it by hand.")
-            + "\n" + (f"✉️ Our ad was sent to <@{r['user_id']}> by DM" if dm_ok else f"⚠️ <@{r['user_id']}> has DMs closed. Send them the pinned ad by hand.")
+            + "\n" + (f"✉️ Our ad was sent to <@{r['user_id']}> by DM" if dm_ok else f"⚠️ <@{r['user_id']}> has DMs closed. Send them the ad by hand.")
             + "\n" + {"given": f"🏷️ <@{r['user_id']}> now has the **{_rname}** role in Ghost Squad 👻",
                       "pending": f"🏷️ <@{r['user_id']}> isn't in Ghost Squad yet. They'll get the **{_rname}** role when they join.",
                       "norole": "⚠️ I couldn't find the Partner role in Ghost Squad. Give it by hand.",
@@ -1083,7 +1095,7 @@ def ensure_setup():
         save(st)
     # Keep the existing requirements panel (same channel id, so the button stays valid).
     _, out["panel_posted"] = _pin_or_edit(str(pub_ch["id"]), requirements_payload(),
-                                          lambda m: ((m.get("embeds") or [{}])[0].get("title") or "") == REQ_TITLE,
+                                          lambda m: ((m.get("embeds") or [{}])[0].get("title") or "") in (REQ_TITLE,) + OLD_REQ_TITLES,
                                           "panel_message_id")
     _, out["ad_posted"] = _pin_or_edit(str(hq_ch["id"]), ad_payload(),
                                        lambda m: AD_MARKER in (m.get("content") or ""), "ad_message_id")
@@ -1096,6 +1108,11 @@ def ensure_setup():
     out.update(public_channel_id=str(pub_ch["id"]), ads_channel_id=str(ads_ch["id"]),
                hq_channel_id=str(hq_ch["id"]), category_id=cat_id,
                our_ad_channel_id=str(our_ch["id"]), sister_channel_id=str(sis_ch["id"]))
+    try:
+        import verify_lock
+        verify_lock.reapply_after_setup("partners.ensure_setup")   # keep verify lockdown / maintenance hiding after rewriting overwrites
+    except Exception as e:
+        print("verify lockdown reapply failed:", type(e).__name__, flush=True)
     return out
 
 

@@ -1313,6 +1313,15 @@ def do_unfreeze(st):
     st["maintenance_message"] = None
     st["frozen"] = False
     st["last_changed"] = now_et().isoformat()
+    save_state(st)   # write "frozen": false first, so the lockdown check below sees maintenance is off
+    try:
+        # Member/test-account access paused during maintenance is synced again now that the server is open.
+        import verify_lock
+        if verify_lock.gate_on():
+            verify_lock.ensure_lockdown()
+            verify_lock.sync_all()
+    except Exception as e:
+        print("verify lockdown after unfreeze failed:", type(e).__name__, str(e)[:150], flush=True)
     return restored, missing, True
 
 

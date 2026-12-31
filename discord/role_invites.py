@@ -26,6 +26,9 @@ STAFF_ROLES = {"1477990595736899634", "1572407906169782353", "157240790742781559
 FULL_ACCESS = "1572431172133453844"
 TEST_ACCOUNT_ROLE = "1572425132310401125"
 GHOST = "1572406494962516070"
+# The permanent public Ghost Squad invite (YouTube descriptions, partner ads, spam filter, dapi.SQUAD_INVITE_URL).
+# It must NEVER be tied to a role: anyone who joins through it would get that role (it once gave out Helper).
+PUBLIC_CODES = frozenset({"rVfzrECPM7"})
 
 # (command name, role id, display name) — ABC by command name. No Recruiter.
 INVITE_ROLES = [
@@ -174,6 +177,8 @@ def should_grant(user_id, role_id, is_bot=False, used=True, entry=None):
         return False
     sid, rid = str(user_id), str(role_id)
     entry = entry or {}
+    if str(entry.get("code") or "") in PUBLIC_CODES:
+        return False  # public Squad invite: never grants a role
     if entry.get("kind") == "test_control":
         # Anyone who uses the link may get Test Account + Ghost. Never staff or Full Access.
         if rid in STAFF_ROLES or rid in FORBIDDEN_ROLES or rid == FULL_ACCESS:
@@ -278,6 +283,8 @@ def get_or_create_role_invite(role_id):
         entries = _load_unlocked()
         entry = entry_for_role(role_id, entries)
         stored = (entry or {}).get("code") or None
+        if stored in PUBLIC_CODES:
+            stored = None  # never hand out the public Squad invite as a role link
         if preferred:
             code = preferred
         else:

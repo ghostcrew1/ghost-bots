@@ -61,12 +61,16 @@ import remove_record_cmd
 import casefile_cmd
 import hq_access
 import partners
+import partner_blacklist
 import edit_message_cmd
+import early_leave
 HQ_ONLY_COMMANDS = [
+    early_leave.CMD,  # 🚪 /leave-message (Ghost HQ only)
     edit_message_cmd.CMD,
     record_cmd.CMD,
     casefile_cmd.CMD,
     partners.CMD,
+    partner_blacklist.CMD,
     remove_record_cmd.CMD,
     *hq_access.COMMANDS,
     {"name": "copyright-free", "type": 1,
@@ -172,15 +176,46 @@ def handle(inter, reply=dapi.respond):
     if t == 3 and cid in ("codered_confirm", "codered_cancel"):
         import code_red
         return code_red.handle_confirm_click(inter, reply, uid)
+    # 🤝 Partnership Accept / Deny live ONLY in the Owner's Grok DM (no guild): only the Owner can press them.
+    if t == 3 and not inter.get("guild_id") and cid.startswith(("partner:approve:", "partner:deny:")):
+        import partners as _ptn_dm
+        return _ptn_dm.handle_component(inter, reply, uid)
+    # ✅ Server verification button (🔐 Get Verification Code in #✅│verify): fresh picture code, no thread.
+    if t == 3 and cid in ("svcode:get", "svage:15plus", "svage:13plus"):
+        import server_verify as _sv
+        return _sv.handle_button(inter, reply, uid)
+    # 🚫 I'm under 13 (13+ age check in #✅│verify): polite notice + kick, never the Owner/staff/bots.
+    if t == 3 and cid in ("svage:under15", "svage:under13"):
+        import server_verify as _sv
+        return _sv.handle_under15(inter, reply, uid)
+    # 🎂 Birthday step after the 13+ tap (bday:* buttons / modal) and the /birthday set member command (Ghost Squad).
+    if (t in (3, 5) and cid.startswith("bday:")) or (t == 2 and data.get("name") == "birthday"):
+        import birthdays as _bd
+        return _bd.handle(inter, reply, uid)
     # 📝 Applications belong to the Apply grok bot (apply_gateway.py). Grok only serves them when the interaction
     # was addressed to Grok itself (config-only fallback: applications.json host / token).
     import applications as _apl
     if _apl.is_ours(inter):
         if str(inter.get("application_id")) == str(dapi.APP): return _apl.handle(inter, reply)
         return
+    # 🌐 Other ALLOWED servers (e.g. Test server): only guild-agnostic member commands + game buttons work there.
+    _extra_ok = False
+    try:
+        import guild_guard as _gg
+        _eg = str(inter.get("guild_id") or "")
+        if _eg and _eg not in (dapi.G, dapi.ADMIN_GUILD) and _eg in (_gg.allowed_guilds() or ()):
+            _okc = _gg.EXTRA_GUILD_COMMANDS.get(str(APP), frozenset())
+            if (t in (2, 4) and data.get("name") in _okc) or (t == 3 and cid.startswith(("ttt:", "trivia:"))):
+                _extra_ok = True
+                (data.get("resolved") or {}).pop("members", None)  # avatar URLs must not use Squad member data
+            else:
+                if t in (2, 3, 5): reply(inter, eph("That command only works in Ghost Squad 👻."))
+                return
+    except Exception:
+        pass
     # Ghost HQ (private Admin server): remote-control commands run against The Ghost Community.
     import ghost_hq
-    if not ghost_hq.to_community(inter, APP):
+    if not _extra_ok and not ghost_hq.to_community(inter, APP):
         if t in (2, 3, 5): reply(inter, eph("That command isn't available in Ghost HQ. Use it in Ghost Squad 👻." if ghost_hq.is_admin_guild(inter.get("guild_id")) else "This only works in Ghost Squad 👻 or Ghost HQ."))
         return
     # 🤝 Partnerships: answer partner:open with a modal immediately (a modal can never follow a defer).
@@ -211,6 +246,10 @@ def handle(inter, reply=dapi.respond):
             import pwguard as _pwg
             if _pwg.is_owner_user(uid, inter) or _owner_ok(uid, inter): casefile_cmd.autocomplete(inter)   # names only for Mark/👑 Owner (admins type the name after the password pop-up)
             else: dapi.respond(inter, {"choices": []}, 8)
+            return
+        if cname == "partner-blacklist" and ghost_hq.from_hq(inter):   # 🚫 same Ghost Squad member search (incl. people who left)
+            import partner_blacklist
+            partner_blacklist.autocomplete(inter)
             return
         if cname in ("record", "removerecord") and ghost_hq.from_hq(inter):
             if _owner_ok(uid, inter):
@@ -268,9 +307,15 @@ def handle(inter, reply=dapi.respond):
     if name == "casefile":  # 📁 find a person's case-file thread by name (Owner/admins; password pop-up unless Mark/👑 Owner)
         import casefile_cmd
         return casefile_cmd.handle_command(inter, reply, uid)
+    if name == "leave-message":  # 🚪 ready-to-copy early-leave feedback DM (HQ only; password pop-up unless Mark/👑 Owner)
+        import early_leave
+        return early_leave.handle_command(inter, reply, uid)
     if name == "edit-message":  # ✏️ edit a message my bots sent (HQ only; Owner; password pop-up unless Mark/👑 Owner)
         import edit_message_cmd
         return edit_message_cmd.handle_command(inter, reply, uid)
+    if name == "partner-blacklist":  # 🚫 partner blacklist (HQ only; Owner/admins; password pop-up unless Mark/👑 Owner)
+        import partner_blacklist
+        return partner_blacklist.handle_command(inter, reply, uid)
     if name == "partner-ad":  # 🤝 post a partner ad in Squad #📢│partner-ads (Owner/admins; password pop-up unless Mark/👑 Owner)
         import partners
         return partners.handle_command(inter, reply, uid)

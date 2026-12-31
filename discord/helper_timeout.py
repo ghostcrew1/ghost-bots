@@ -438,6 +438,15 @@ def dm(uid, text, components=None, owner=False):
 
 
 def dm_owner(text, components=None):
+    # Plain notification DMs go out from Ghost Alerts (Dec 14, 2026). DMs with buttons stay on Grok Enforcer,
+    # because only the bot that sent a button can receive its clicks.
+    if not components:
+        try:
+            import ghost_alerts
+            return ghost_alerts.notify_mark(text)
+        except Exception as e:
+            _log("ghost alerts dm failed", type(e).__name__)
+            return None
     return dm(OWNER, text, components, owner=True)
 
 

@@ -294,7 +294,7 @@ threading.Thread(target=lb_worker, daemon=True).start()
 
 def dm_sweeper():
     """Owner's DMs stay clean: bot messages delete 5 s after they arrive, except the newest
-    password DM, anything still waiting on his ✅/❌, and "📧 Backup email sent…" DMs (they always stay)."""
+    password DM, anything still waiting on his ✅/❌, "📧 Backup email sent…" DMs and 🤝 partnership requests/notes (they always stay)."""
     import datetime
     H = {"Authorization": f"Bot {TOKEN}", "User-Agent": "DiscordBot (ghost, 1.0)", "Content-Type": "application/json"}
     def call(m, path, body=None):
@@ -320,6 +320,11 @@ def dm_sweeper():
                 if m.get("pinned"): continue  # pinned DMs (like the YouTube invite) stay forever
                 if m.get("reactions"): continue  # has buttons: still waiting on the Owner
                 if (m.get("content") or "").lstrip().startswith("📧 Backup email sent"): continue  # permanent backup-email DMs always stay
+                # 🤝 Partnership requests and their outcome notes go ONLY to the Owner's DM and must NEVER be auto-deleted.
+                if m.get("components"): continue  # any message with buttons (Accept / Deny / Open their server) stays until the Owner is done
+                _t = ((m.get("embeds") or [{}])[0].get("title") or "")
+                _c = (m.get("content") or "").lstrip()
+                if "Partnership Request" in _t or _c.startswith(("✅ **Partner", "❌ **Partner", "🚫 **Partner", "🧪 TEST request", "🏷️", "🤝")): continue
                 age = (now - datetime.datetime.fromisoformat(m["timestamp"])).total_seconds()
                 if age >= 5:
                     try: call("DELETE", f"/channels/{dmc}/messages/{m['id']}")
@@ -663,11 +668,21 @@ def session():
                 _resume["seq"] = seq["s"]
                 print("gateway ready", flush=True)
                 try:
+                    import guild_guard  # 👻 auto-leave servers that aren't Ghost Squad / Ghost HQ / test server
+                    guild_guard.on_gateway_event(p.get("t"), p.get("d"), TOKEN, "Grok")
+                except Exception:
+                    pass
+                try:
                     import hq_access
                     threading.Thread(target=hq_access.seed_from_guild, daemon=True).start()
                 except Exception:
                     pass
                 threading.Thread(target=refresh_invites, daemon=True).start()
+                try:
+                    import early_leave  # 🚪 seed join times for the 2-day early-leave alert
+                    threading.Thread(target=early_leave.seed_from_guild, daemon=True).start()
+                except Exception:
+                    pass
                 try:
                     import hq_members
                     hq_members.prewarm()  # /record name autocomplete over Ghost Squad members
@@ -675,6 +690,12 @@ def session():
                     pass
             if p.get("t") == "RESUMED":
                 print("gateway ready", flush=True)
+            if p.get("t") == "GUILD_CREATE":
+                try:
+                    import guild_guard  # 👻 auto-leave servers that aren't Ghost Squad / Ghost HQ / test server
+                    guild_guard.on_gateway_event(p.get("t"), p.get("d"), TOKEN, "Grok")
+                except Exception:
+                    pass
             t = p.get("t")
             if t in ("VOICE_STATE_UPDATE", "GUILD_CREATE"):
                 try:
@@ -709,6 +730,10 @@ def session():
                         print(time.strftime("%H:%M:%S"), "member joined -> welcome.py", flush=True)
                         import member_records; threading.Thread(target=member_records.on_member_add, args=(p["d"],), daemon=True).start()  # 📒 permanent record + HQ-only alerts
                         try:
+                            import early_leave; threading.Thread(target=early_leave.record_join, args=(p["d"],), daemon=True).start()  # 🚪 remember join time
+                        except Exception as e:
+                            print(time.strftime("%H:%M:%S"), "early-leave join hook error", type(e).__name__, flush=True)
+                        try:
                             import partners as _ptn; threading.Thread(target=_ptn.on_member_add, args=(p["d"],), daemon=True).start()  # 🤝 approved partner who wasn't here yet gets the Partners role
                         except Exception as e:
                             print(time.strftime("%H:%M:%S"), "partner role join error", type(e).__name__, str(e)[:200], flush=True)
@@ -732,6 +757,11 @@ def session():
                             print(time.strftime("%H:%M:%S"), "ghost on join", result, flush=True)
                         except Exception as e:
                             print(time.strftime("%H:%M:%S"), "ghost join role error", type(e).__name__, str(e)[:200], flush=True)
+                        try:
+                            import server_verify
+                            threading.Thread(target=server_verify.on_join, args=(p["d"],), daemon=True).start()  # ✅ picture code in #✅│verify
+                        except Exception as e:
+                            print(time.strftime("%H:%M:%S"), "server verify join error", type(e).__name__, str(e)[:200], flush=True)
                         run("welcome.py")  # welcome in #welcome-center once they have 👻 Ghost
                         extras.on_member_add(p["d"])  # /join-roles (never staff roles)
                         try:
@@ -752,6 +782,18 @@ def session():
                         extras.on_member_remove(p["d"])  # /farewell
                         if str(p["d"].get("guild_id")) == G:
                             import member_records; threading.Thread(target=member_records.on_member_remove, args=(p["d"],), daemon=True).start()
+                            try:
+                                import server_verify; threading.Thread(target=server_verify.on_leave, args=(p["d"],), daemon=True).start()  # drop their code picture
+                            except Exception as e: print("server verify leave hook error", type(e).__name__, flush=True)
+                            try:
+                                import partner_blacklist; threading.Thread(target=partner_blacklist.on_member_remove, args=(p["d"],), daemon=True).start()
+                            except Exception as e: print("partner blacklist leave hook error", type(e).__name__, flush=True)
+                            try:
+                                import early_leave; threading.Thread(target=early_leave.on_member_remove, args=(p["d"],), daemon=True).start()  # 🚪 HQ alert if they left within 2 days
+                            except Exception as e: print("early-leave hook error", type(e).__name__, flush=True)
+                            try:
+                                import goodbye; threading.Thread(target=goodbye.on_member_remove, args=(p["d"],), daemon=True).start()  # 👋 goodbye in #welcome-center
+                            except Exception as e: print("goodbye hook error", type(e).__name__, flush=True)
                     elif t == "GUILD_MEMBER_UPDATE":
                         extras.on_member_update(p["d"])  # /boost alerts
                         if str(p["d"].get("guild_id")) == G:
@@ -759,6 +801,11 @@ def session():
                                 import verify
                                 # Pending members (rules screening) get Ghost once pending flips to false.
                                 verify.grant_on_join(p["d"])
+                                import server_verify; threading.Thread(target=server_verify.on_update, args=(p["d"],), daemon=True).start()  # screening finished -> code
+                                try:
+                                    import verify_lock; threading.Thread(target=verify_lock.on_member_update, args=(p["d"],), daemon=True).start()  # 🔒 role-only channels
+                                except Exception as e:
+                                    print("verify_lock hook error", type(e).__name__, flush=True)
                             except Exception as e:
                                 print(time.strftime("%H:%M:%S"), "ghost update role error", type(e).__name__, str(e)[:200], flush=True)
                         try:
@@ -785,6 +832,13 @@ def session():
                     except Exception as e:
                         print(time.strftime("%H:%M:%S"), "pin clean error", type(e).__name__, str(e)[:200], flush=True)
                     continue
+                try:   # ✅ typed picture code in #✅│verify (in chat, no threads)
+                    import server_verify
+                    if server_verify.is_verify_message(d):
+                        threading.Thread(target=server_verify.on_message, args=(d,), daemon=True).start()
+                        continue
+                except Exception as e:
+                    print(time.strftime("%H:%M:%S"), "server verify error", type(e).__name__, str(e)[:200], flush=True)
                 cmd = (d.get("content") or "").strip().lower().lstrip("@").replace(" ", "")
                 if str(d.get("channel_id")) == CONTROL and cmd in ("codered", "codegreen", "codeblue") and _is_owner_event(d.get("author", {}).get("id"), d):
                     print(time.strftime("%H:%M:%S"), cmd.upper(), "trigger", flush=True)
@@ -825,12 +879,24 @@ def session():
                     threading.Thread(target=test_password.handle, args=(tch, d["id"], d.get("content", ""), d["author"]["id"]), daemon=True).start()
                 elif grok_chat:
                     threading.Thread(target=mention_chat.handle, args=(d,), daemon=True).start()
+            if p.get("t") in ("MESSAGE_REACTION_REMOVE", "MESSAGE_REACTION_REMOVE_ALL", "MESSAGE_REACTION_REMOVE_EMOJI"):
+                try:
+                    import starboard  # ⭐ starboard: keep the star count on the repost up to date
+                    threading.Thread(target=starboard.on_reaction, args=(p["d"],), daemon=True).start()
+                except Exception as e:
+                    print(time.strftime("%H:%M:%S"), "starboard hook error", type(e).__name__, flush=True)
             if p.get("t") == "MESSAGE_REACTION_ADD":
                 d = p["d"]
                 ch = str(d.get("channel_id") or "")
                 mid = str(d.get("message_id") or "")
                 emo = (d.get("emoji") or {}).get("name")
                 uid = d.get("user_id")
+                # any reaction counts for starboard (Dec 19, 2026)
+                try:
+                    import starboard  # ⭐ starboard: reactions from 3+ people (any emoji) -> repost in #⭐│starboard (once), count kept updated
+                    threading.Thread(target=starboard.on_reaction, args=(d,), daemon=True).start()
+                except Exception as e:
+                    print(time.strftime("%H:%M:%S"), "starboard hook error", type(e).__name__, flush=True)
                 if ch == CONTROL:
                     print(time.strftime("%H:%M:%S"), "reaction", emo, "by", uid, "on", mid, flush=True)
                 try:
@@ -914,6 +980,10 @@ if __name__ == "__main__":
         try:
             import partners; partners.ensure_setup()  # #🤝│partners panel + HQ #🤝│partner-requests + pinned ad (idempotent; never toggles maintenance)
         except Exception as e: print("partners setup failed", type(e).__name__, str(e)[:200], flush=True)
+        try:
+            import server_verify
+            if server_verify.gate_on(): server_verify.ensure_setup()  # #✅│verify channel permissions + pinned panel (idempotent)
+        except Exception as e: print("server verify setup failed", type(e).__name__, str(e)[:200], flush=True)
     except Exception as e: print("vc_maker start failed", e, flush=True)
     try:
         import bump_reminder; bump_reminder.start()  # 2h DISBOARD /bump reminder ticker (45 s)

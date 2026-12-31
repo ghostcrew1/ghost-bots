@@ -53,15 +53,181 @@ def fetch_feed(url):
         out.append({"id": vid.text, "title": title.text if title is not None and title.text else "", "published": published})
     return out
 
+BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+YTDLP = "/home/box/.local/bin/yt-dlp"
+UNKNOWN_DATE = datetime.min.replace(tzinfo=timezone.utc)  # fallback item whose publish date could not be read
+
+def watch_page(vid):
+    """Watch-page HTML (follows the redirect old live streams give the plain bot User-Agent). Retries on 429."""
+    import time
+    for attempt in range(3):
+        for ua in (UA, BROWSER_UA):
+            try:
+                r = urllib.request.Request("https://www.youtube.com/watch?v=" + vid, headers={"User-Agent": ua, "Accept-Language": "en-US"})
+                h = urllib.request.urlopen(r, timeout=20).read().decode("utf-8", "ignore")
+                if '"videoDetails"' in h or "publishDate" in h or "uploadDate" in h or "dateText" in h:
+                    return h
+            except Exception:
+                pass
+        time.sleep(3 * (attempt + 1))
+    return ""
+
 def is_live(vid):
+    h = watch_page(vid)
+    return '"isLiveContent":true' in h or '"isLive":true' in h
+
+def page_published(vid):
+    """(published datetime or None, exact) from the watch page.
+    exact=True: full ISO timestamp. exact=False: only the calendar date ("Oct 18, 2026"), returned as
+    00:00 UTC that day; callers must then only trust it when the whole day is before/after the cutoff."""
+    import re, time
+    for attempt in range(2):
+        h = watch_page(vid)
+        m = re.search(r'"(?:publishDate|uploadDate)":"([^"]+)"', h) or re.search(r'itemprop="(?:datePublished|uploadDate)" content="([^"]+)"', h)
+        if m:
+            try:
+                d = datetime.fromisoformat(m.group(1).replace("Z", "+00:00"))
+                return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)), True
+            except ValueError:
+                pass
+        m = re.search(r'"(?:publishDate|dateText)":\{"simpleText":"(?:Streamed live on |Premiered )?([A-Z][a-z]{2} \d{1,2}, \d{4})"', h)
+        if m:
+            try:
+                return datetime.strptime(m.group(1), "%b %d, %Y").replace(tzinfo=timezone.utc), False
+            except ValueError:
+                pass
+        time.sleep(2)
+    return None, False
+
+def newest_known_published(meta):
+    newest = None
+    for v in meta.values():
+        try:
+            d = datetime.fromisoformat(str(v.get("published", "")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        if newest is None or d > newest:
+            newest = d
+    return newest
+
+def ytdlp_tab(tab):
+    import shutil, subprocess
+    exe = YTDLP if os.path.exists(YTDLP) else shutil.which("yt-dlp")
+    if not exe:
+        raise RuntimeError("yt-dlp not found for the YouTube fallback")
+    out = subprocess.run(
+        [exe, "--flat-playlist", "--playlist-end", "30", "-J", f"https://www.youtube.com/@Youtube_ghost8/{tab}"],
+        capture_output=True, text=True, timeout=120,
+    )
+    if out.returncode != 0 and not out.stdout.strip():
+        raise RuntimeError(f"yt-dlp {tab} failed: {out.stderr.strip()[-200:]}")
+    return json.loads(out.stdout).get("entries") or []
+
+def tab_ages(tab):
+    """Relative ages shown on a channel tab page, e.g. {'BoXzIf-9AnI': '1mo ago'}. Used only when a watch page gives no date."""
+    import re
     try:
-        r = urllib.request.Request("https://www.youtube.com/watch?v=" + vid, headers={"User-Agent": UA})
-        h = urllib.request.urlopen(r, timeout=20).read().decode("utf-8", "ignore")
-        return '"isLiveContent":true' in h or '"isLive":true' in h
+        r = urllib.request.Request(f"https://www.youtube.com/@Youtube_ghost8/{tab}", headers={"User-Agent": BROWSER_UA, "Accept-Language": "en-US"})
+        h = urllib.request.urlopen(r, timeout=30).read().decode("utf-8", "ignore")
     except Exception:
-        return False
+        return {}
+    out = {}
+    pat = r'"content":"((?:Streamed |Premiered )?\d+\s*(?:s|sec|seconds?|m|min|minutes?|h|hr|hours?|d|days?|w|wk|weeks?|mo|months?|y|yr|years?) ago)"'
+    for m in re.finditer(pat, h):
+        ids = re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', h[max(0, m.start() - 8000):m.start()])
+        if ids:
+            out.setdefault(ids[-1], m.group(1))
+    return out
+
+def age_bounds(text, now):
+    """(earliest, latest) possible publish time for a relative age like '3h ago' or '1mo ago'."""
+    import re
+    m = re.search(r'(\d+)\s*([a-z]+)', text or "")
+    if not m:
+        return None
+    n, u = int(m.group(1)), m.group(2)
+    unit = None
+    for pre, secs in (("mo", 30 * 86400), ("s", 1), ("m", 60), ("h", 3600), ("d", 86400), ("w", 7 * 86400), ("y", 365 * 86400)):
+        if u.startswith(pre):
+            unit = secs
+            break
+    if unit is None:
+        return None
+    # YouTube truncates: 'N units ago' means between N and N+1 units ago
+    return now - timedelta(seconds=(n + 1) * unit), now - timedelta(seconds=n * unit)
+
+def load_uploads_ytdlp():
+    """Fallback when the RSS feeds fail: list the /shorts, /videos and /streams tabs with yt-dlp --flat-playlist.
+    Those listings have no dates, so each unseen short/video gets its publish date from its watch page.
+    An unseen item counts as new only if it is proven newer than the newest published time already in
+    youtube_posted.json meta: by its exact timestamp, by a calendar date wholly after that day (and not
+    listed below an already-seen item on its tab), or, when no date can be read, by being listed above an
+    already-seen item on its tab. Everything on /streams (and anything live/upcoming) is a live stream."""
+    import time
+    seen, meta = load_state()
+    newest = newest_known_published(meta)
+    classified = {}
+    tab_age_cache = {}
+    for tab, typ in (("shorts", "short"), ("videos", "video"), ("streams", "live")):
+        entries = [e for e in ytdlp_tab(tab) if e.get("id")]
+        anchor = next((i for i, e in enumerate(entries) if e["id"] in seen), None)
+        for i, e in enumerate(entries):
+            vid = e["id"]
+            if vid in classified:
+                continue
+            item = {"id": vid, "title": e.get("title") or "", "type": typ, "fallback": True,
+                    "newer_than_known": False, "published": UNKNOWN_DATE}
+            if typ == "live" or e.get("live_status") in ("is_live", "is_upcoming", "was_live", "post_live"):
+                item["type"] = "live"
+            elif vid not in seen:
+                above_anchor = anchor is not None and i < anchor
+                below_anchor = anchor is not None and i > anchor
+                pub, exact = page_published(vid)
+                time.sleep(1)
+                if pub is not None:
+                    item["published"] = pub
+                if newest is None:
+                    item["newer_than_known"] = False
+                elif pub is not None and exact:
+                    item["newer_than_known"] = pub > newest
+                elif pub is not None:
+                    day_after = pub.date() > newest.date()
+                    day_before = (pub.date() + timedelta(days=1)) < newest.date()
+                    if day_after:
+                        item["newer_than_known"] = not below_anchor
+                        item["published"] = pub + timedelta(days=1)  # end of that day, for the 2-day window
+                    elif day_before:
+                        item["newer_than_known"] = False
+                    else:
+                        item["newer_than_known"] = above_anchor  # same day as newest known: trust tab order only
+                else:
+                    ages = tab_age_cache.setdefault(tab, tab_ages(tab))
+                    bounds = age_bounds(ages.get(vid), datetime.now(timezone.utc))
+                    if bounds and bounds[0] > newest:
+                        item["newer_than_known"] = not below_anchor
+                        item["published"] = bounds[1]
+                    elif bounds and bounds[1] <= newest:
+                        item["newer_than_known"] = False
+                        item["published"] = bounds[1]
+                    else:
+                        item["newer_than_known"] = above_anchor  # no usable date: trust tab order only
+                        if above_anchor:
+                            item["published"] = datetime.now(timezone.utc)
+            classified[vid] = item
+    if not classified:
+        raise RuntimeError("yt-dlp fallback found no uploads")
+    return list(classified.values())
 
 def load_uploads():
+    try:
+        return load_uploads_rss()
+    except Exception as e:
+        print(f"RSS feed failed ({e}); falling back to yt-dlp", file=sys.stderr)
+        return load_uploads_ytdlp()
+
+def load_uploads_rss():
     suffix = YT_CHANNEL[2:]
     base = "https://www.youtube.com/feeds/videos.xml?playlist_id="
     classified = {}
@@ -151,6 +317,8 @@ def main():
                 seen.add(item["id"])
                 meta[item["id"]] = {"published": item["published"].isoformat(), "type": "live", "title": item["title"], "skipped": "live"}
                 continue
+            if item.get("fallback") and not item.get("newer_than_known"):
+                continue  # yt-dlp fallback: never backfill anything not newer than the newest known upload
             if item["published"] >= cutoff:
                 to_post.append(item)
             elif first_normal:

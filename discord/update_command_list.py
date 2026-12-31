@@ -46,7 +46,7 @@ GROUPS = [
     (
         "Members & invites",
         "`/add` `/add-<role>` `/generate-recruiter` (in admin-chat) `/hq-approve` `/hq-unapprove` "
-        "`/invite-<role>` `/join-roles-*` `/leaderboard-remove` `/reset-leaderboard` `/update-leaderboard` `/xp` "
+        "`/invite-<role>` `/join-roles-*` `/leaderboard-remove` `/leave-message` (ready-to-copy feedback DM for someone who left Ghost Squad early; optional name) `/reset-leaderboard` `/update-leaderboard` `/xp` "
         "(pre-approve a person by ID or mention before they join Ghost HQ; unapproved humans are kicked on join. "
         "Approval does not grant channel access — they still need a role)",
     ),
@@ -55,7 +55,7 @@ GROUPS = [
         "`/analytics` `/askgrok` `/casefile` (Owner and admins: type part of a name to find a person's "
         "📁 Case Files thread, with offense count and last offense date) `/edit-message` (Owner only, works in Ghost HQ and Ghost Squad 👻: paste a message link, "
         "edit the text of a message my bots sent in a pop-up; embeds and buttons stay) `/partner-ad` (Owner and admins: post a partner's ad "
-        "in Squad #📢│partner-ads for a partnership you arranged by DM or ticket) `/record` (type a name, @username or ID, with autocomplete; "
+        "in Squad #📢│partner-ads for a partnership you arranged by DM or ticket) `/partner-blacklist` (Owner and admins: add / remove / list people who became partners, posted our ad, then deleted it; user: name, @username or ID, even for people who left; add auto-declines future requests, removes their role and ad, 5-day timeout) `/record` (type a name, @username or ID, with autocomplete; "
         "works for people who left) `/removerecord` (take bans, kicks, timeouts or warnings "
         "off a record by name or ID; pick the type and how many, or leave amount blank to "
         "remove all; All types clears every ban, kick, timeout and warning)",
@@ -87,7 +87,7 @@ GROUPS = [
         "Heads up",
         "Admin commands work only in Ghost HQ and act on Ghost Squad 👻. Member commands work in "
         "Ghost Squad and, for `/avatar` `/banner` `/level` `/roll` `/server` `/userinfo`, also in Ghost HQ: "
-        "`/apply` `/avatar` `/banner` `/coinflip` `/level` `/rank` `/roll` `/server` `/tictactoe` `/trivia` "
+        "`/apply` `/avatar` `/banner` `/birthday set` (add or change your birthday for the 🎂 shoutout; only month + day shown) `/coinflip` `/level` `/rank` `/roll` `/server` `/tictactoe` `/trivia` "
         "`/userinfo`, DJ grok's music commands, and the Helper `/helper-*` requests. To pick a person, "
         "channel or role in an admin command, start typing its Ghost Squad name, @username or #channel "
         "(autocomplete), or paste an ID or mention. People who left still show up from their record.",
@@ -96,7 +96,7 @@ GROUPS = [
 
 # Member-facing commands that exist but stay off this Owner control post.
 MEMBER_FACING = {
-    "avatar", "banner", "coinflip", "level", "rank", "roll", "server",
+    "avatar", "banner", "birthday", "coinflip", "level", "rank", "roll", "server",
     "tictactoe", "trivia", "userinfo",
 }
 

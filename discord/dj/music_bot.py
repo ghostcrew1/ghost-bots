@@ -1971,6 +1971,11 @@ class MusicBot(discord.Client):
         g = self.guild_obj()
         log.info("READY %s in_main=%s in_hq=%s booted=%s", self.user, g is not None,
                  self.get_guild(ADMIN_GUILD_ID) is not None, self.booted)
+        try:
+            import guild_guard  # 👻 auto-leave servers that aren't Ghost Squad / Ghost HQ / test server
+            await guild_guard.check_client(self, "DJ grok")
+        except Exception as ex:
+            log.info("guild guard error: %s", type(ex).__name__)
         if g is None:
             return
         await self.bootstrap()
@@ -2047,6 +2052,11 @@ class MusicBot(discord.Client):
             self._joining_gs = False
 
     async def on_guild_join(self, guild: discord.Guild):
+        try:
+            import guild_guard  # 👻 auto-leave + HQ #health-checks alert
+            await guild_guard.check_guild(guild, "DJ grok")
+        except Exception as ex:
+            log.info("guild guard error: %s", type(ex).__name__)
         if guild.id == GS_GUILD_ID:
             log.info("joined Ghost's Server — syncing music commands and joining its 24/7 Music VC")
             await self._gs_join_setup()
@@ -2443,7 +2453,7 @@ class MusicBot(discord.Client):
             await asyncio.wait_for(self.shutdown(), 12)
         except Exception:
             pass
-        os._exit(0)
+        os._exit(1)  # non-zero so Railway (restart policy ON_FAILURE) restarts it; exit 0 left it stopped (Dec 15, 2026)
 
     async def truth_loop(self):
         log.info("REST ground-truth loop started (30s)")

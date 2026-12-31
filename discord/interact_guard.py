@@ -18,7 +18,7 @@ WATCHDOG_SECONDS = 1.8
 # Commands that answer publicly (everything else is deferred ephemeral so private output stays private).
 # Buttons whose ONLY valid answer is a modal (type 9). A modal can never follow a defer, so the watchdog must not
 # ACK these first; the handler answers them immediately.
-MODAL_OPENER_PREFIXES = ("partner:open", "ticket_open_modal", "ticket_reply_modal:", "appeal_open_modal:", "appeal_record_pick:", "owner_report_open_modal", "owner_report_reply_modal:", "aplm:", "rec:")  # aplm: = 📝 Applications buttons (every one opens a pop-up form)
+MODAL_OPENER_PREFIXES = ("partner:open", "partner:deny:", "ticket_open_modal", "ticket_reply_modal:", "appeal_open_modal:", "appeal_record_pick:", "owner_report_open_modal", "owner_report_reply_modal:", "aplm:", "rec:")  # aplm: = 📝 Applications buttons (every one opens a pop-up form)
 MODAL_OPENER_COMMANDS = frozenset({"partner-ad", "edit-message"})  # slash commands whose first reply is a modal (type 9)
 PUBLIC_COMMANDS = {"coinflip", "rank", "roll", "faq", "count", "server", "avatar", "banner", "userinfo"}
 

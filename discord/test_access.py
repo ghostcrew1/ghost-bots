@@ -146,6 +146,46 @@ def set_visible(ch, visible, can_react=False):
     deny = (0 if can_react else 64) if visible else (1024 | 2048)
     req("PUT", f"/channels/{ch}/permissions/{TEST}", {"type": 1, "allow": str(allow), "deny": str(deny)})
 
+TEST_ACCOUNT_ROLE = "1572425132310401125"  # 🧪 Test Account
+GHOST_ROLE = "1572406494962516070"  # 👻 Ghost = verified
+
+def ensure_testers_can_see(st):
+    """Dec 18, 2026 panel fix: the verify lockdown denies View for the 🧪 Test Account role on
+    #🧪test-control, and verified testers never got their member overwrite, so they could not open the
+    channel to type a code. Give each verified 🧪 Test Account member a member overwrite that allows
+    view, history and send (member overwrites survive the lockdown). Never touches the Owner, and never
+    changes an overwrite that already lets the person view. Skipped while maintenance is on."""
+    if st.get("disabled") or M.is_frozen():
+        return []
+    ch = st.get("channel")
+    if not ch:
+        return []
+    c = req("GET", f"/channels/{ch}")
+    ows = {str(o["id"]): o for o in c.get("permission_overwrites", []) if int(o.get("type", 0)) == 1}
+    fixed = []
+    for m in req("GET", f"/guilds/{G}/members?limit=1000") or []:
+        u = m.get("user") or {}
+        uid = str(u.get("id") or "")
+        if not uid or u.get("bot") or uid == OWNER:
+            continue
+        roles = {str(r) for r in m.get("roles") or []}
+        if TEST_ACCOUNT_ROLE not in roles or GHOST_ROLE not in roles:
+            continue
+        o = ows.get(uid)
+        if o and int(o.get("allow") or 0) & 1024 and not int(o.get("deny") or 0) & 1024:
+            continue
+        allow = 1024 | 65536 | 2048
+        deny = 64  # locked testers can type a code but cannot add new reactions
+        if o:
+            allow |= int(o.get("allow") or 0)
+            deny |= int(o.get("deny") or 0) & ~1024
+            allow &= ~deny
+        req("PUT", f"/channels/{ch}/permissions/{uid}", {"type": 1, "allow": str(allow), "deny": str(deny)})
+        fixed.append(uid)
+    if fixed:
+        print("test_access: let", len(fixed), "verified test account(s) see #test-control again", flush=True)
+    return fixed
+
 def members(ch):
     """People who were given access to this channel (member overwrites that allow View)."""
     c = req("GET", f"/channels/{ch}")
@@ -511,6 +551,10 @@ def main():
         pass
     ch, pm = st["channel"], st["panel"]
     ensure_owner_panel(st)
+    try:
+        ensure_testers_can_see(st)
+    except Exception as e:
+        print("test_access: tester channel access check failed", type(e).__name__, flush=True)
     people = members(ch)
     changed = False
     mode_at_start = access_mode(st)

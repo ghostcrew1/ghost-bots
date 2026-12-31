@@ -89,3 +89,12 @@ for cid, rows in want.items():
                      {"type": typ, "allow": str(allow), "deny": str(deny)},
                      reason="Music channel permissions")
             print(f"music_perms: set {rid} on {ch['name']} ({cid}) allow={allow} deny={deny}")
+
+# Verify lockdown / maintenance hiding: music overwrites grant Ghost View, which must not
+# undo the maintenance freeze or the lockdown. Put them back right after.
+try:
+    import verify_lock
+    if verify_lock.maintenance_frozen() or verify_lock.gate_on():
+        verify_lock.reapply_after_setup("music_perms")
+except Exception as e:
+    print("music_perms: verify lockdown reapply failed:", type(e).__name__, flush=True)

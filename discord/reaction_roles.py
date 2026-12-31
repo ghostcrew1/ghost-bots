@@ -70,6 +70,9 @@ def main():
                     print(f"removed {emoji} from {user.get('username')} ({user_id})")
         print(f"reaction roles: added {added}, removed {removed}")
     except Exception as e:
+        if '"code": 10003' in str(e) or '"code": 10008' in str(e):  # panel channel/message deleted on purpose (replaced by / commands)
+            print("reaction roles: panel message is gone (removed on purpose); nothing to sync")
+            return
         print(f"error: {e}", file=sys.stderr)
         sys.exit(1)
 

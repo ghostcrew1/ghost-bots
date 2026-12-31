@@ -36,9 +36,8 @@ def save(st):
 
 def _dm(text):
     try:
-        import test_password
-        test_password.dm_owner({"content": text, "allowed_mentions": {"parse": []}})
-        return True
+        import ghost_alerts  # Owner notification DMs come from Ghost Alerts (Dec 14, 2026)
+        return bool(ghost_alerts.notify_mark(text))
     except Exception as e:
         print("code_blue: DM failed", type(e).__name__, file=sys.stderr)
         return False

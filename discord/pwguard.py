@@ -322,11 +322,24 @@ def password_modal(custom_id, title="🔑 Owner password"):
 
 def modal_password(inter):
     """Read the password field from a pop-up submit. Never logs the value."""
-    for r in (inter.get("data") or {}).get("components") or []:
-        for c in r.get("components") or []:
-            if c.get("custom_id") in ("pw", PW_NAME):
-                return c.get("value") or ""
-    return ""
+    def walk(node):
+        # Action Row submits nest inputs in "components"; Label (type 18) submits nest them in "component".
+        if isinstance(node, list):
+            for x in node:
+                got = walk(x)
+                if got is not None:
+                    return got
+            return None
+        if isinstance(node, dict):
+            if node.get("custom_id") in ("pw", PW_NAME) and "value" in node:
+                return node.get("value") or ""
+            for k in ("components", "component"):
+                if node.get(k) is not None:
+                    got = walk(node[k])
+                    if got is not None:
+                        return got
+        return None
+    return walk((inter.get("data") or {}).get("components") or []) or ""
 
 
 def pw_rows(inter, *rows):

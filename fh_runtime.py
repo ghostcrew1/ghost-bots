@@ -15,8 +15,10 @@ APP = os.path.dirname(os.path.abspath(__file__)); SRC = f"{APP}/discord"
 PAUSE = f"{D}/fh_bots_paused"
 BOTS = [b for b in os.environ.get("FH_BOT_SCRIPTS", "gateway.py,mod_gateway.py,apply_gateway.py").split(",") if b]
 JOB_EVERY = float(os.environ.get("FH_LOOP_SECONDS", "5"))
+PANEL_JOBS_EVERY = float(os.environ.get("FH_PANEL_JOBS_SECONDS", "30"))
 FLAGS = ("server_muted",)
 procs = {}; started = {}; backoff = {}; next_try = {}
+EXTRA = [x for x in os.environ.get("FH_EXTRA_SCRIPTS", "fh_scheduler.py,guild_guard_system.py").split(",") if x]   # Railway scheduler + Update Grok
 DJ = "dj/dj_launch.py"                     # DJ grok (music): 4th process, started only when ctl/music_on is in the state repo
 DJ_KILL_MB = float(os.environ.get("FH_DJ_KILL_MB", "230"))    # watchdog: kill ONLY DJ grok above this (256 MB limit)
 DJ_START_MB = float(os.environ.get("FH_DJ_START_MB", "185"))  # don't (re)start DJ grok above this
@@ -361,9 +363,14 @@ def jobs_loop():
         try:
             if not os.path.exists(PAUSE) and not os.environ.get("FH_NO_JOBS"):
                 if os.path.isfile(f"{D}/music_perms.py") and due("music_perms", 60): run_job("music_perms.py", 30)
-                for s in ("code_red.py", "maintenance.py", "vc_freeze.py", "test_access.py"):
-                    if os.path.isfile(f"{D}/{s}") and not os.path.exists(PAUSE): run_job(s, 120)
+                # Dec 30, 2026: panel jobs every 30 s instead of every 5 s loop (fewer Discord requests on the free plan).
+                # vc_freeze.py still picks up !freeze/!unfreeze within ~30 s; the others only watch removed panels.
+                if due("panel_jobs", PANEL_JOBS_EVERY):
+                    for s in ("code_red.py", "maintenance.py", "vc_freeze.py", "test_access.py"):
+                        if os.path.isfile(f"{D}/{s}") and not os.path.exists(PAUSE): run_job(s, 120)
                 if os.path.isfile(f"{D}/msg_leaderboard.py"): run_job("msg_leaderboard.py", 100)
+                # Same as Railway supervisor.sh: server stats channel names at most every 10 minutes.
+                if os.path.isfile(f"{D}/server_stats.py") and due("server_stats", 600) and not os.path.exists(PAUSE): run_job("server_stats.py", 60)
                 if os.path.isfile(f"{D}/update_dm_cleanup.py") and due("update_dm_cleanup", 300): run_job("update_dm_cleanup.py", 60)
             job_beat[0] = time.time()
         except Exception as e:
@@ -389,12 +396,12 @@ def main():
             if due("sync", SYNC_EVERY):
                 try: do_sync()
                 except Exception as e: log("sync error:", type(e).__name__, str(e)[:160])
-            for s in BOTS + [DJ]: check_exit(s)
+            for s in BOTS + EXTRA + [DJ]: check_exit(s)
             if os.path.exists(PAUSE):
-                if any(running(s) for s in BOTS + [DJ]): stop_bots()
+                if any(running(s) for s in BOTS + EXTRA + [DJ]): stop_bots()
             else:
-                for s in BOTS:
-                    if not running(s): start(s)
+                for s in BOTS + EXTRA:
+                    if not running(s) and os.path.isfile(f"{D}/{s}"): start(s)
                 ws = mem_ws() or 0
                 if running(DJ) and (not music_on or ws > DJ_KILL_MB):
                     if music_on:

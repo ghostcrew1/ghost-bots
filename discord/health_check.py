@@ -34,7 +34,7 @@ OWNER = "1516119617980989466"
 APP = "1572385649699328010"
 SYS_ID = "1572668063776776193"
 GROK_ID = APP  # bot user id matches the application id
-KNOWN_BOT_IDS = {APP, SYS_ID, "1572676660745084958", "302050872383242240", "476259371912003597", "1577537888827216033", "422087909634736160"} | {'1578648976473727038', '1578649394612543508', '1578647949037146252', '1578649666193465434', '1578615619597762612', '1578650534011994272', '1578648747007545354', '1578648449551699988', '1578650781186396241'}  # Apply grok + VC Guards  # Grok Enforcer, DISBOARD, Discord.Me, DJ grok, Top.gg
+KNOWN_BOT_IDS = {APP, SYS_ID, "1572676660745084958", "302050872383242240", "476259371912003597", "1577537888827216033", "422087909634736160"} | {'1578648976473727038', '1578649394612543508', '1578647949037146252', '1578649666193465434', '1578615619597762612', '1578650534011994272', '1578648747007545354', '1578648449551699988', '1578650781186396241', '1581975512366972961'}  # Apply grok + VC Guards + Ghost Alerts (Mark's notifications bot, Dec 14, 2026)  # Grok Enforcer, DISBOARD, Discord.Me, DJ grok, Top.gg
 ENF_ID = "1572676660745084958"
 ENF_APP = ENF_ID
 # HQ-ONLY: the mod commands (/ban /kick /timeout /purge ...) live in Ghost HQ. Only the Helper requests stay in Squad.
@@ -194,6 +194,7 @@ EXPECTED_CMDS = {
     "avatar", "banner", "coinflip", "level", "rank", "roll", "server",
     "tictactoe", "trivia",  # games.py
     "userinfo", "edit-message",  # allowed in Squad for Mark + Owner role (Dec 10)
+    "birthday",  # 🎂 /birthday set member command (Dec 14)
 }
 # --status that only prints state (safe to run)
 SAFE_STATUS = ("code_blue.py", "code_red.py", "test_access.py")
@@ -346,7 +347,10 @@ def run_status(script):
         return False, f"--status failed ({type(e).__name__})"
 
 
-import fadehost_host as _RH  # bots hosted on FadeHost (was railway_host) (railway_hosting.json): process checks read the Railway heartbeat
+import railway_host as _RH  # bots hosted on Railway (railway_hosting.json): process checks read the Railway heartbeat
+# Inside the Railway container (railway/scheduler.py runs this): process supervision belongs to railway/supervisor.sh,
+# there is no panel_watch.sh / voice guards here, and nothing may start a second copy of a bot.
+ON_RAILWAY = bool(os.environ.get('RAILWAY_ENVIRONMENT_NAME'))
 
 
 def pgrep(pattern):
@@ -504,9 +508,9 @@ def check_gateway(do_restart=True):
         return row
     started = proc_start(pid)
     newest = max(os.path.getmtime(f"{D}/{f}") for f in
-                 ("gateway.py", "interactions.py", "extras.py", "vc_maker.py", "test_password.py", "verify.py", "mention_chat.py", "askgrok.py", "assistant.py", "ai_chat.py", "panel_cmds.py", "pwguard.py", "tickets.py", "bump_reminder.py", "vc_xp.py", "games.py", "owner_reports.py", "join_alert.py", "public_record.py", "partners.py")
+                 ("gateway.py", "interactions.py", "extras.py", "vc_maker.py", "test_password.py", "verify.py", "mention_chat.py", "askgrok.py", "assistant.py", "ai_chat.py", "panel_cmds.py", "pwguard.py", "tickets.py", "bump_reminder.py", "vc_xp.py", "games.py", "owner_reports.py", "join_alert.py", "public_record.py", "partners.py", "partner_apply.py", "server_verify.py")
                  if os.path.exists(f"{D}/{f}"))
-    if started and started < newest - 1:
+    if started and started < newest - 1 and not ON_RAILWAY:
         row.add("running but stale (started before latest script edit)", False)
         if do_restart and _RH.active():
             ok_ready = _RH.restart()
@@ -536,6 +540,10 @@ def check_gateway(do_restart=True):
 
 def check_panel_watch():
     row = Row("Panel watcher")
+    if ON_RAILWAY:  # Railway's supervisor.sh is the supervisor; the box panel_watch.sh (voice guards + state sync) is not run here
+        sp = subprocess.run(["pgrep", "-f", "railway/supervisor.sh"], capture_output=True, text=True).stdout.split()
+        row.add("Railway supervisor running (pid %s)" % sp[0] if sp else "Railway supervisor not found", bool(sp))
+        return row
     path = f"{D}/panel_watch.sh"
     if not os.path.exists(path):
         row.add("panel_watch.sh missing", False)
@@ -2032,10 +2040,12 @@ def gateway_pids():
 
 
 def gateway_is_stale(pid):
+    if ON_RAILWAY:
+        return False
     started = proc_start(pid)
     newest = max(
         os.path.getmtime(f"{D}/{f}")
-        for f in ("gateway.py", "interactions.py", "extras.py", "vc_maker.py", "test_password.py", "verify.py", "askgrok.py", "assistant.py", "ai_chat.py", "mention_chat.py", "panel_cmds.py", "pwguard.py", "role_invites.py", "tickets.py", "bump_reminder.py", "vc_xp.py", "games.py", "owner_reports.py", "join_alert.py", "public_record.py", "partners.py")
+        for f in ("gateway.py", "interactions.py", "extras.py", "vc_maker.py", "test_password.py", "verify.py", "askgrok.py", "assistant.py", "ai_chat.py", "mention_chat.py", "panel_cmds.py", "pwguard.py", "role_invites.py", "tickets.py", "bump_reminder.py", "vc_xp.py", "games.py", "owner_reports.py", "join_alert.py", "public_record.py", "partners.py", "partner_apply.py", "server_verify.py")
         if os.path.exists(f"{D}/{f}")
     )
     return bool(started and started < newest - 1)
@@ -2059,8 +2069,29 @@ def wait_for_gateway(seconds=15):
         time.sleep(0.5)
 
 
+def _railway_supervised_restart(script, logname, ready, wait=60):
+    """On Railway: SIGTERM the bot and let railway/supervisor.sh relaunch it (never start a second copy here)."""
+    try:
+        before = len(open(f"/data/tmp/{logname}.log", errors="replace").read().splitlines())
+    except Exception:
+        before = 0
+    subprocess.run(["pkill", "-TERM", "-f", f"^python3 -u {script}$"], check=False)
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        time.sleep(2)
+        try:
+            lines = open(f"/data/tmp/{logname}.log", errors="replace").read().splitlines()[before:]
+        except Exception:
+            lines = []
+        if any(ready(ln) for ln in lines):
+            return True
+    return False
+
+
 def start_gateway():
     """Restart the main Grok gateway. Does not touch codes or freeze state."""
+    if ON_RAILWAY:
+        return _railway_supervised_restart("gateway.py", "gateway", lambda ln: "gateway ready" in ln)
     if _RH.active():
         return _RH.restart()  # hosted on Railway: redeploy instead of starting a box copy
     try:
@@ -2087,6 +2118,8 @@ def start_gateway():
 
 
 def start_panel_watch():
+    if ON_RAILWAY:  # never launch the box supervisor (voice guards / box state sync) inside Railway
+        return True
     subprocess.run(["pkill", "-f", "bash panel_watch.sh"], check=False)
     time.sleep(1)
     if not pgrep("panel_watch.sh"):
@@ -2128,6 +2161,8 @@ def mod_gateway_status():
 
 
 def start_mod_gateway():
+    if ON_RAILWAY:
+        return _railway_supervised_restart("mod_gateway.py", "mod_gateway", lambda ln: "ready" in ln and "error" not in ln.lower())
     if _RH.active():
         return _RH.restart()  # hosted on Railway
     try:
@@ -2154,6 +2189,8 @@ def start_mod_gateway():
 
 
 def panel_watch_is_stale(pid):
+    if ON_RAILWAY:
+        return False
     started = proc_start(pid)
     path = f"{D}/panel_watch.sh"
     if not started or not os.path.exists(path):
@@ -2162,6 +2199,8 @@ def panel_watch_is_stale(pid):
 
 
 def mod_gateway_is_stale(pid):
+    if ON_RAILWAY:
+        return False
     started = proc_start(pid)
     path = f"{D}/mod_gateway.py"
     if not started or not os.path.exists(path):
@@ -2197,6 +2236,11 @@ def slash_definitions():
         import extras
         for c in getattr(extras, "COMMANDS", []) or []:
             defs[c["name"]] = c
+    except Exception:
+        pass
+    try:
+        import birthdays  # 🎂 /birthday (re-registered with one POST if it goes missing)
+        defs[birthdays.CMD["name"]] = birthdays.CMD
     except Exception:
         pass
     return defs
@@ -2246,7 +2290,7 @@ def find_fixable():
     elif gateway_is_stale(pids[0]):
         fixes.append({"kind": "gateway_restart", "what": "gateway is stale"})
     pw_pids = pgrep("panel_watch.sh")
-    if os.path.exists(f"{D}/panel_watch.sh"):
+    if os.path.exists(f"{D}/panel_watch.sh") and not ON_RAILWAY:
         if not pw_pids:
             fixes.append({"kind": "panel_watch_restart", "what": "panel_watch.sh is not running"})
         elif not gateway_recently_started(pw_pids[0], 120) and panel_watch_is_stale(pw_pids[0]):

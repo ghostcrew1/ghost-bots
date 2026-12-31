@@ -397,7 +397,7 @@ def _pending_save(d):
     os.replace(tmp, PENDING_FILE)
 
 
-def schedule_dm_delete(channel_id, message_id, now=None, ttl=DM_TTL):
+def schedule_dm_delete(channel_id, message_id, now=None, ttl=DM_TTL, via=None):
     """Persist a pending Owner-test DM deletion so a restart still deletes it."""
     cid, mid = str(channel_id or ""), str(message_id or "")
     if not cid or not mid:
@@ -409,7 +409,10 @@ def schedule_dm_delete(channel_id, message_id, now=None, ttl=DM_TTL):
             fcntl.flock(lockf, fcntl.LOCK_EX)
             d = _pending_load()
             pending = [p for p in (d.get("pending") or []) if not (str(p.get("channel_id")) == cid and str(p.get("message_id")) == mid)]
-            pending.append({"channel_id": cid, "message_id": mid, "delete_at": now + float(ttl)})
+            entry = {"channel_id": cid, "message_id": mid, "delete_at": now + float(ttl)}
+            if via:
+                entry["via"] = via
+            pending.append(entry)
             d["pending"] = pending
             _pending_save(d)
         finally:
@@ -439,7 +442,11 @@ def process_due_deletes(now=None, api=None):
                 if float(p.get("delete_at") or 0) > now:
                     keep.append(p)
                     continue
-                code, _body = api("DELETE", f"/channels/{cid}/messages/{mid}", kind="mod")
+                if p.get("via") == "ghost_alerts" and api is _api:
+                    import ghost_alerts  # Ghost Alerts deletes its own DM
+                    code, _body = ghost_alerts.req("DELETE", f"/channels/{cid}/messages/{mid}")
+                else:
+                    code, _body = api("DELETE", f"/channels/{cid}/messages/{mid}", kind="mod")
                 if code in (200, 204, 404):
                     done += 1
                 else:
@@ -486,8 +493,20 @@ def send_owner_test_dm(channel_name, word, reason, *, api=None, dm=None, now=Non
         ok = bool(info)
         if isinstance(info, dict) and info.get("message_id"):
             scheduled = schedule_dm_delete(info.get("channel_id"), info.get("message_id"), now=now)
+    elif api is None:
+        # Live Owner test DM comes from Ghost Alerts (Dec 14, 2026); failures are logged, no fallback.
+        # Unit tests must never DM Mark (Dec 19, 2026): they mocked the wrong sender and sent real alerts.
+        import sys
+        if "unittest" in sys.modules or "pytest" in sys.modules:
+            return {"ok": False, "text": text, "scheduled": False, "info": None, "blocked": "test"}
+        import ghost_alerts
+        m = ghost_alerts.notify_mark(text)
+        info = {"ok": bool(m), "channel_id": (m or {}).get("channel_id"), "message_id": (m or {}).get("id"), "via": "ghost_alerts"}
+        ok = bool(m)
+        if ok and info.get("message_id"):
+            scheduled = schedule_dm_delete(info.get("channel_id"), info.get("message_id"), now=now, via="ghost_alerts")
     else:
-        info = _dm_user(OWNER_USER, text, api=api or _api)
+        info = _dm_user(OWNER_USER, text, api=api)
         ok = bool(info and info.get("ok"))
         if ok and info.get("message_id"):
             scheduled = schedule_dm_delete(info.get("channel_id"), info.get("message_id"), now=now)

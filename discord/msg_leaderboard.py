@@ -36,6 +36,8 @@ EXCLUDE_CAT_IDS = {
 LEVEL_UP_ID = "1477983522424885249"
 LEVEL_UP_NAMES = ("⭐│public-leaderboard", "public-leaderboard", "⭐│level-up", "level-up")
 COLOR = 0xF1C40F
+FORTNITE_CHAT = "1572395092566741042"  # 🎮│fortnite-leaderboard: separate Fortnite leveling only
+FORTNITE_ONLY = {FORTNITE_CHAT, "1585410465511510046"}  # + 🍎-fort-chat (counted by fortnite_levels.py since Dec 23, 2026)
 EARLY_ACCESS = "1572636061778051082"
 EARLY_ACCESS_MESSAGES = 25
 GHOST_ROLE = "1572406494962516070"
@@ -496,6 +498,12 @@ def skipped_recently(st, force):
 
 def main():
     force = "--force" in sys.argv
+    # 🎮 Fortnite leveling (separate data; runs even when the public board is throttled). Never breaks the public board.
+    try:
+        import fortnite_levels
+        fortnite_levels.run(force=force, ml=sys.modules[__name__])
+    except Exception as e:
+        print(f"fortnite levels error: {type(e).__name__}: {e}")
     st = load_state()
     if skipped_recently(st, force):
         return
@@ -532,7 +540,8 @@ def main():
                     newest = mid
                 if is_human_message(msg):
                     user_id = msg["author"]["id"]
-                    if cid in public_ids:
+                    if cid in public_ids and cid not in FORTNITE_ONLY:
+                        # 🎮│fort-chat counts only toward the separate Fortnite leveling (fortnite_levels.py)
                         counts[user_id] = counts.get(user_id, 0) + 1
                         added += 1
                     role_boards.count_message(user_id, mid, st)

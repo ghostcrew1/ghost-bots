@@ -24,24 +24,35 @@ def rotate_random(dm=True, path=None):
     if not dm:
         return True
     try:
-        ch = M.req("POST", "/users/@me/channels", {"recipient_id": T.OWNER})
-        _new = M.req("POST", f"/channels/{ch['id']}/messages", {"embeds": [{
+        import ghost_alerts  # Owner notification DMs come from Ghost Alerts (Dec 14, 2026)
+        _new = ghost_alerts.notify_mark(embeds=[{
             "title": "🔑 New test panel password",
             "description": f"The server just went into maintenance, so here's a fresh password for #🧪test-control:\n\n# ||{pw}||\n\n"
                            "Your regular password still works too. This one changes every time maintenance turns on.",
-            "color": 0x9B59B6}]})
-        _clear_old_pw_dms(ch["id"], _new["id"])
+            "color": 0x9B59B6}])
+        if not _new:
+            print("rotate_random: Ghost Alerts DM failed", flush=True)
+            return False
+        _clear_old_pw_dms(_new["channel_id"], _new["id"], via_alerts=True)
         return True
     except Exception as e:
         print("rotate_random: DM failed", type(e).__name__, flush=True)
         return False
 
-def _clear_old_pw_dms(dmc, keep):
+def _clear_old_pw_dms(dmc, keep, via_alerts=False):
     """Only the newest password DM stays; older password DMs are deleted."""
     try:
-        for m in M.req("GET", f"/channels/{dmc}/messages?limit=100") or []:
+        if via_alerts:
+            import ghost_alerts
+            _s, _msgs = ghost_alerts.req("GET", f"/channels/{dmc}/messages?limit=100")
+            msgs = _msgs if _s == 200 and isinstance(_msgs, list) else []
+        else:
+            msgs = M.req("GET", f"/channels/{dmc}/messages?limit=100") or []
+        for m in msgs:
             if m["id"] != keep and any((e.get("title") or "").startswith("🔑 New test panel password") for e in m.get("embeds") or []):
-                try: M.req("DELETE", f"/channels/{dmc}/messages/{m['id']}")
+                try:
+                    if via_alerts: ghost_alerts.req("DELETE", f"/channels/{dmc}/messages/{m['id']}")
+                    else: M.req("DELETE", f"/channels/{dmc}/messages/{m['id']}")
                 except Exception: pass
     except Exception: pass
 
@@ -298,6 +309,33 @@ def slash_lock(target):
     return f"⛔ <@{target}> is locked out. Full Access and admin view are off."
 
 
+def _refetch_content(ch, mid):
+    """REST fallback when the gateway event had empty content. Never logs the text."""
+    try:
+        msg = M.req("GET", f"/channels/{ch}/messages/{mid}") or {}
+        return msg.get("content") or ""
+    except Exception as e:
+        print("password: content refetch failed", type(e).__name__, flush=True)
+        return ""
+
+def _normalize_code(content):
+    """Drop invisible format characters, spaces, and spoiler bars (||code||) copied from the DM.
+    Letters are kept, so non-number text is still rejected as 'numbers only'."""
+    import unicodedata
+    s = unicodedata.normalize("NFKC", content or "")
+    s = "".join(c for c in s if unicodedata.category(c) != "Cf")
+    s = s.strip()
+    # Copied from the DM line "# ||code||": drop a leading heading marker and backticks.
+    s = s.strip(chr(96)).strip()
+    if s.startswith("#"):
+        s = s.lstrip("#").strip()
+    for _ in range(2):
+        if s.startswith("||") and s.endswith("||") and len(s) > 4:
+            s = s[2:-2].strip().strip(chr(96)).strip()
+    s = "".join(c for c in s if not c.isspace())
+    # Full-width digits become ASCII via NFKC above.
+    return s
+
 def handle(ch, mid, content, author):
     try:
         if json.load(open("/data/discord/test_access.json")).get("disabled"):
@@ -306,6 +344,10 @@ def handle(ch, mid, content, author):
         pass
     if code_blue_on():
         return blue_refuse(ch, mid, author)
+    if not (content or "").strip():
+        # Gateway delivered no text (e.g. message content missing): read it back over REST before deleting.
+        content = _refetch_content(ch, mid)
+    content = _normalize_code(content)
     _bg(_del, ch, mid)  # delete the typed message instantly, including a leftover '@person digits'
     def _del_retry():
         time.sleep(0.4)

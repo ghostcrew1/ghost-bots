@@ -7,7 +7,7 @@ GUILD_MEMBER_UPDATE (so a pending member gets Ghost after they finish
 screening). The old Verify button handler is kept as a safety net.
 """
 import sys as _s; _s.path.insert(0, "/data/discord"); import quiet  # server-wide mute switch
-import json, os, time
+import json, os, threading, time
 from copy import deepcopy
 import dapi
 from dapi import G, OWNER, req
@@ -212,7 +212,7 @@ def grant_decision(member):
     """Decide whether this member should get Ghost.
 
     Returns one of: 'grant', 'already', 'skip_bot', 'skip_pending',
-    'skip_restricted', 'skip_no_id'.
+    'skip_restricted', 'skip_gate', 'skip_no_id'.
     """
     user = member.get("user") or {}
     mid = str(user.get("id") or member.get("id") or "")
@@ -228,6 +228,8 @@ def grant_decision(member):
         return "skip_restricted"
     if ghost_id() in roles:
         return "already"
+    if load().get("gate"):          # ✅│verify picture-code gate is on: Ghost is given only by grant_verified (server_verify.py)
+        return "skip_gate"
     return "grant"
 
 
@@ -250,6 +252,19 @@ def grant_on_join(member, req_fn=None):
     if role not in roles:
         roles.append(role)
     member["roles"] = roles
+    return "granted"
+
+
+def grant_verified(member_id, req_fn=None):
+    """They typed the picture code in #✅│verify: give 👻 Ghost (same role as before) and run the usual welcome. Returns 'granted'/'already'."""
+    put = req_fn or req
+    role = ghost_id()
+    m = put("GET", f"/guilds/{G}/members/{member_id}")
+    if role in [str(r) for r in (m.get("roles") or [])]:
+        return "already"
+    put("PUT", f"/guilds/{G}/members/{member_id}/roles/{role}", reason="Verified: typed the picture code")
+    if req_fn is None:
+        threading.Thread(target=_welcome_after_verify, args=(str(member_id),), daemon=True).start()   # welcome after the role, in background
     return "granted"
 
 

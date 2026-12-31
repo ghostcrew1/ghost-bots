@@ -515,6 +515,11 @@ def ensure_setup():
         save(st)
     _save_hq_cfg(hq_id)
     out.update(panel_channel_id=pid, panel_message_id=str(msg["id"]), hq_channel_id=hq_id)
+    try:
+        import verify_lock
+        verify_lock.reapply_after_setup("tickets.ensure_setup")   # keep verify lockdown / maintenance hiding after rewriting overwrites
+    except Exception as e:
+        print("verify lockdown reapply failed:", type(e).__name__, flush=True)
     return out
 
 

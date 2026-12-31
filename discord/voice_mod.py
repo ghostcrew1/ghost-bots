@@ -631,7 +631,19 @@ class VoiceMod(discord.Client):
 
     async def on_ready(self):
         log.info("ready as %s (account %s)", self.user, self.account)
+        try:
+            import guild_guard  # 👻 auto-leave servers that aren't ours
+            await guild_guard.check_client(self, "Grok Enforcer (voice)" if self.account == 0 else f"VC Guard {self.account}")
+        except Exception as e:
+            log.info("guild guard error %s", type(e).__name__)
         if self.wake: self.wake.set()
+
+    async def on_guild_join(self, guild):
+        try:
+            import guild_guard
+            await guild_guard.check_guild(guild, "Grok Enforcer (voice)" if self.account == 0 else f"VC Guard {self.account}")
+        except Exception as e:
+            log.info("guild guard error %s", type(e).__name__)
 
     async def on_voice_state_update(self, member, before, after):
         if member.guild.id == G and self.wake: self.wake.set()

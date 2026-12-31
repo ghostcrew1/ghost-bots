@@ -469,6 +469,11 @@ def ensure_panel(cid=None):
 def ensure_setup():
     cid = ensure_channel()
     mid = ensure_panel(cid)
+    try:
+        import verify_lock
+        verify_lock.reapply_after_setup("assistant.ensure_setup")   # keep verify lockdown / maintenance hiding after rewriting overwrites
+    except Exception as e:
+        print("verify lockdown reapply failed:", type(e).__name__, flush=True)
     return {"channel_id": cid, "panel_message_id": mid}
 
 

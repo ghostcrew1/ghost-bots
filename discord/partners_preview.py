@@ -91,7 +91,7 @@ def card(img, d, x, y, w, emb, comps, label):
     for c in (comps[0]["components"] if comps else []):
         lab = ("  " + c["label"]) if True else c["label"]
         wd = int(text_w(d, "XX " + c["label"], 14, True)) + 36
-        col = {1: (88, 101, 242), 3: (36, 128, 70), 4: (218, 55, 60)}[c["style"]]
+        col = {1: (88, 101, 242), 3: (36, 128, 70), 4: (218, 55, 60), 5: (78, 80, 88)}[c["style"]]
         d.rounded_rectangle((bx, cy, bx + wd, cy + 36), radius=6, fill=col)
         text(img, d, bx + 16, cy + 8, c["emoji"]["name"] + " " + c["label"], 14, True, (255, 255, 255)); bx += wd + 10
     return y + h + 24

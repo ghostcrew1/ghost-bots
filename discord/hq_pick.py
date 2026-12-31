@@ -24,7 +24,7 @@ SQUAD_OK = MEMBER_COMMANDS | HELPER_COMMANDS | APPLY_COMMANDS
 # Dec 10, 2026: Mark's explicit exception to the HQ-only rule. /edit-message also works in Ghost Squad 👻, but only for Mark and 👑 Owner
 # (checked in edit_message_cmd.py, no password option there).
 SQUAD_OWNER_EXCEPTIONS = {"edit-message"}
-SELF_HANDLED = {"record", "removerecord", "casefile", "hq-approve", "hq-unapprove"}  # own member option + own autocomplete
+SELF_HANDLED = {"partner-blacklist", "record", "removerecord", "casefile", "hq-approve", "hq-unapprove"}  # own member option + own autocomplete
 
 MEMBER_OPTS = {"user", "member"}
 CHANNEL_OPTS = {"channel", "from", "to"}

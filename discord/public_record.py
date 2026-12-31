@@ -176,6 +176,20 @@ def result_message(uid, resolved=None, summary=None):
         if m.get("joined_at"):
             fj = M._iso(m["joined_at"])
     text = M.first_joined_line(fj) + "\n\n" + format_counts(counts)
+    try:                                   # 🎂 birthday: month + day only (never the year or age)
+        import birthdays as _bd
+        _bl = _bd.public_line(uid)
+        if _bl:
+            text = M.first_joined_line(fj) + "\n" + _bl + "\n\n" + format_counts(counts)
+    except Exception:
+        pass
+    try:                                   # 🚫 partner blacklist status + date (no reason shown publicly)
+        import partner_blacklist as _pbl
+        _pl = _pbl.public_status_line(uid)
+        if _pl:
+            text += "\n" + _pl
+    except Exception:
+        pass
     name = _display_name(uid, resolved)
     emb = {
         "title": f"📋 Record — {name}"[:250],
@@ -429,6 +443,11 @@ def ensure_setup(req=None):
     req = req or _grok_req
     ch = ensure_channel(req=req)
     post_and_pin_panel(ch["id"], req=req)
+    try:
+        import verify_lock
+        verify_lock.reapply_after_setup("public_record.ensure_setup")   # keep verify lockdown / maintenance hiding after rewriting overwrites
+    except Exception as e:
+        print("verify lockdown reapply failed:", type(e).__name__, flush=True)
     return ch
 
 
