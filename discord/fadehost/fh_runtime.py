@@ -268,6 +268,9 @@ def do_sync():
     res = S.sync()
     rt = S.rt
     music_on = "ctl/music_on" in rt
+    if music_on:                          # DJ grok is excluded on FadeHost (free tier rejects the compiled libopus; DJ stays on Railway)
+        log("DJ grok is excluded on FadeHost: ignoring ctl/music_on")
+    music_on = False
     c = rt.get("ctl/code")
     if c:
         try: want = S.gh.blob(c); want = (want.decode() if isinstance(want, bytes) else want).strip()
